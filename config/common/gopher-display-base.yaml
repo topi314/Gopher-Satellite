@@ -180,15 +180,20 @@ time:
     id: homeassistant_time
 
 switch:
-  # Hardware speaker mute
+  # Hardware speaker mute. Also turns the screen off while muted.
   - platform: template
     id: speaker_mute_switch
-    internal: true
+    name: "Speaker mute"
+    icon: mdi:volume-mute
+    entity_category: config
     optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
     turn_on_action:
       - lambda: id(respeaker).mute_speaker();
+      - lambda: id(oled_display).turn_off();
     turn_off_action:
       - lambda: id(respeaker).unmute_speaker();
+      - lambda: id(oled_display).turn_on();
   # stateless momentary mic mute switch
   - platform: gpio
     internal: true
@@ -280,20 +285,6 @@ switch:
       # If 15 minutes have passed and the timer is still ringing, stop it.
       - delay: 15min
       - switch.turn_off: timer_ringing
-  # Internal switch to track if the device is sleeping (ie: the screen is off & the speaker is muted)
-  - platform: template
-    id: sleep_mode_switch
-    name: "Sleep mode"
-    icon: mdi:power-sleep
-    entity_category: config
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
-    on_turn_on:
-      - switch.turn_on: speaker_mute_switch
-      - lambda: id(oled_display).turn_off();
-    on_turn_off:
-      - switch.turn_off: speaker_mute_switch
-      - lambda: id(oled_display).turn_on();
 
 binary_sensor:
   # User Button. Used to control the device and trigger the voice assistant.
@@ -304,7 +295,7 @@ binary_sensor:
       inverted: true
     on_multi_click:
       # Simple Click:
-      # Toggle the sleep mode (Mute the speaker and turn off the screen)
+      # Mute or unmute the speaker (and the screen)
       - timing:
           - ON for at most 1s
           - OFF for at least 0.25s
@@ -313,7 +304,7 @@ binary_sensor:
               condition:
                 lambda: return !id(init_in_progress);
               then:
-                - switch.toggle: sleep_mode_switch
+                - switch.toggle: speaker_mute_switch
       # Double Click
       # Exposed as an event entity. To be used in automations inside Home Assistant
       - timing:
@@ -330,7 +321,7 @@ binary_sensor:
                     id: play_sound
                     priority: false
                     sound_file: "center_button_double_press_sound"
-                - light.turn_off: led_speaker
+                - light.turn_off: led_respeaker_onboard
                 - event.trigger:
                     id: button_press_event
                     event_type: "double_press"
@@ -575,40 +566,7 @@ text_sensor:
       then:
         - script.execute: update_display
 
-output:
-  - platform: ledc
-    id: speaker_led_red
-    pin: GPIO17
-  - platform: ledc
-    id: speaker_led_green
-    pin: GPIO16
-  - platform: ledc
-    id: speaker_led_blue
-    pin: GPIO15
-
 light:
-  - platform: rgb
-    id: led_speaker
-    name: "LED Speaker"
-    entity_category: config
-    disabled_by_default: true
-    red: speaker_led_red
-    green: speaker_led_green
-    blue: speaker_led_blue
-    default_transition_length: 0s
-    effects:
-      - pulse:
-          name: "Fast Pulse"
-          transition_length: 100ms
-          update_interval: 100ms
-          min_brightness: 50%
-          max_brightness: 100%
-      - pulse:
-          name: "Slow Pulse"
-          transition_length: 500ms
-          update_interval: 500ms
-          min_brightness: 50%
-          max_brightness: 100%
   - platform: esp32_rmt_led_strip
     id: led_respeaker_onboard
     name: LED Respeaker onboard
@@ -670,6 +628,7 @@ script:
   # For the sake of simplicity and re-usability, the script calls child scripts defined below.
   # This script will be called every time one of these conditions is changing.
   - id: control_leds
+    mode: restart
     then:
       - lambda: |
           id(check_if_timers_active).execute();
@@ -717,7 +676,7 @@ script:
                 red: 9%
                 green: 73%
                 blue: 95%
-                id: led_speaker
+                id: led_respeaker_onboard
                 effect: "Fast pulse"
           else:
             - light.turn_on:
@@ -725,7 +684,7 @@ script:
                 red: 9%
                 green: 73%
                 blue: 95%
-                id: led_speaker
+                id: led_respeaker_onboard
                 effect: "Slow Pulse"
   # Script executed when the device has no connection to Home Assistant
   # Red slow pulse (This will be visible during HA updates for example)
@@ -736,25 +695,25 @@ script:
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is idle (waiting for a wake word)
   # Nothing
   - id: control_leds_voice_assistant_idle_phase
     then:
-      - light.turn_off: led_speaker
+      - light.turn_off: led_respeaker_onboard
 
   # Script executed when the voice assistant is waiting for a command (After the wake word)
-  # Slow purple pulse
+  # Slow blue pulse
   - id: control_leds_voice_assistant_waiting_for_command_phase
     then:
       - light.turn_on:
           brightness: 50%
-          red: 1
+          red: 0
           green: 0.2
           blue: 1
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is listening to a command
@@ -766,7 +725,7 @@ script:
           red: 1
           green: 0.2
           blue: 1
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is thinking to a command
@@ -778,7 +737,7 @@ script:
           red: 1
           green: 0.2
           blue: 1
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Fast Pulse"
 
   # Script executed when the voice assistant is replying to a command
@@ -790,7 +749,7 @@ script:
           red: 0.2
           green: 1
           blue: 1
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is in error
@@ -802,7 +761,7 @@ script:
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Fast Pulse"
 
   # Script executed when the voice assistant is muted or silent
@@ -810,11 +769,11 @@ script:
   - id: control_leds_muted_or_silent
     then:
       - light.turn_on:
-          brightness: !lambda return max( id(led_speaker).current_values.get_brightness() , 0.2f );
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "none"
 
   # Script executed when the voice assistant is not ready
@@ -825,7 +784,7 @@ script:
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Slow Pulse"
 
   # Script executed when the timer is ringing, to control the LEDs
@@ -837,7 +796,7 @@ script:
           red: 0
           green: 1
           blue: 0
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Fast Pulse"
   # Script executed when the timer is ticking, to control the LEDs
   # Slow dim while pulse.
@@ -848,7 +807,7 @@ script:
           red: 0.3
           green: 0.3
           blue: 0.3
-          id: led_speaker
+          id: led_respeaker_onboard
           effect: "Slow Pulse"
 
   # Script executed when the volume is increased/decreased from the dial
@@ -1316,6 +1275,8 @@ micro_wake_word:
                                 id: external_media_player
                           # Start the voice assistant and play the wake sound, if enabled
                           else:
+                            - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+                            - script.execute: control_leds
                             - script.execute:
                                 id: play_sound
                                 priority: true
@@ -1408,6 +1369,8 @@ voice_assistant:
               sound_file: "error_cloud_expired"
   # When the voice assistant starts: Play a wake up sound, duck audio.
   on_start:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+    - script.execute: control_leds
     - mixer_speaker.apply_ducking:
         id: media_mixing_input
         decibel_reduction: 20 # Number of dB quieter; higher implies more quiet, 0 implies full volume
@@ -1720,10 +1683,10 @@ graphical_display_menu:
           - switch.toggle: mic_mute_switch
           - display_menu.hide: settings_menu
     - type: command
-      text: Sleep Mode
+      text: Speaker mute
       on_value:
         then:
-          - switch.turn_on: sleep_mode_switch
+          - switch.turn_on: speaker_mute_switch
     - type: command
       text: Restart
       on_value:

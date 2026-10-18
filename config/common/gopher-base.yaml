@@ -100,6 +100,7 @@ wifi:
   fast_connect: ${hidden_ssid}
   output_power: 19dB # seems like wifi on my board sucks lol
   on_connect:
+    - lambda: id(improv_ble_in_progress) = false;
     - script.execute: control_leds
   on_disconnect:
     - script.execute: control_leds
@@ -156,6 +157,11 @@ globals:
     type: bool
     restore_value: false
     initial_value: "true"
+  # Global variable storing the state of ImprovBLE. Used to draw different LED animations
+  - id: improv_ble_in_progress
+    type: bool
+    restore_value: false
+    initial_value: "false"
   # Global variable tracking the phase of the voice assistant (defined above). Initialized to not_ready
   - id: voice_assistant_phase
     type: int
@@ -169,6 +175,11 @@ globals:
   - id: is_timer_active
     type: bool
     restore_value: false
+  # Set when a factory reset is confirmed. The device resets once the button is released.
+  - id: factory_reset_requested
+    type: bool
+    restore_value: false
+    initial_value: "false"
 
 # Time sync from Home Assistant
 time:
@@ -179,8 +190,11 @@ switch:
   # Hardware speaker mute
   - platform: template
     id: speaker_mute_switch
-    internal: true
+    name: "Speaker mute"
+    icon: mdi:volume-mute
+    entity_category: config
     optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
     turn_on_action:
       - lambda: id(respeaker).mute_speaker();
     turn_off_action:
@@ -272,87 +286,37 @@ switch:
       # If 15 minutes have passed and the timer is still ringing, stop it.
       - delay: 15min
       - switch.turn_off: timer_ringing
-  # Internal switch to track if the device is sleeping (the speaker is muted)
-  - platform: template
-    id: sleep_mode_switch
-    name: "Sleep mode"
-    icon: mdi:power-sleep
-    entity_category: config
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
-    on_turn_on:
-      - switch.turn_on: speaker_mute_switch
-    on_turn_off:
-      - switch.turn_off: speaker_mute_switch
 
 binary_sensor:
-  # User Button. Used to control the device and trigger the voice assistant.
+  # User Button. Used for many things (See on_multi_click)
   - platform: gpio
     id: user_button
     pin:
       number: GPIO42
       inverted: true
+    name: "User button"
+    internal: true
+    on_press:
+      - script.execute: control_leds
+    on_release:
+      - script.execute: control_leds
+      # If a factory reset is requested, factory reset on release
+      - if:
+          condition:
+            lambda: return id(factory_reset_requested);
+          then:
+            - button.press: factory_reset_button
     on_multi_click:
       # Simple Click:
-      # Toggle sleep mode (mute the speaker)
+      #   - Abort "things" in order
+      #     - Timer
+      #     - Announcements
+      #     - Voice Assistant Pipeline run
+      #     - Music
+      #   - Mute the speaker if nothing was aborted
       - timing:
           - ON for at most 1s
           - OFF for at least 0.25s
-        then:
-          - if:
-              condition:
-                lambda: return !id(init_in_progress);
-              then:
-                - switch.toggle: sleep_mode_switch
-      # Double Click
-      # Exposed as an event entity. To be used in automations inside Home Assistant
-      - timing:
-          - ON for at most 1s
-          - OFF for at most 0.25s
-          - ON for at most 1s
-          - OFF for at least 0.25s
-        then:
-          - if:
-              condition:
-                lambda: return !id(init_in_progress);
-              then:
-                - script.execute:
-                    id: play_sound
-                    priority: false
-                    sound_file: "center_button_double_press_sound"
-                - light.turn_off: led_speaker
-                - event.trigger:
-                    id: button_press_event
-                    event_type: "double_press"
-      # Triple Click
-      # Exposed as an event entity. To be used in automations inside Home Assistant
-      - timing:
-          - ON for at most 1s
-          - OFF for at most 0.25s
-          - ON for at most 1s
-          - OFF for at most 0.25s
-          - ON for at most 1s
-          - OFF for at least 0.25s
-        then:
-          - if:
-              condition:
-                lambda: return !id(init_in_progress);
-              then:
-                - script.execute:
-                    id: play_sound
-                    priority: false
-                    sound_file: "center_button_triple_press_sound"
-                - event.trigger:
-                    id: button_press_event
-                    event_type: "triple_press"
-      # Long Press
-      # Abort "things" in order
-      #   - Timer
-      #   - Announcements
-      #   - Voice Assistant Pipeline run
-      #   - Music
-      - timing:
-          - ON for at least 1s
         then:
           - if:
               condition:
@@ -386,37 +350,29 @@ binary_sensor:
                                       then:
                                         - media_player.pause:
                                             id: external_media_player
-  # Rotary Button. Used to navigate the settings menu and control the music player.
-  - platform: gpio
-    id: rotary_button
-    pin:
-      number: GPIO38
-      inverted: true
-    on_multi_click:
-      # Single click - play/pause or enter settings menu
+                                      else:
+                                        - switch.toggle: speaker_mute_switch
+      # Double Click
+      # Exposed as an event entity. To be used in automations inside Home Assistant
       - timing:
+          - ON for at most 1s
+          - OFF for at most 0.25s
           - ON for at most 1s
           - OFF for at least 0.25s
         then:
           - if:
               condition:
-                switch.is_on: timer_ringing
+                lambda: return !id(init_in_progress);
               then:
-                - switch.turn_off: timer_ringing
-              else:
-                - script.execute: control_media_player_play_pause
-      # Double click
-      - timing:
-          - ON for at most 1s
-          - OFF for at most 0.25s
-          - ON for at most 1s
-          - OFF for at least 0.25s
-        then:
-          - event.trigger:
-              id: rotary_button_press_event
-              event_type: "double_press"
-
-      # Triple click
+                - script.execute:
+                    id: play_sound
+                    priority: false
+                    sound_file: "center_button_double_press_sound"
+                - event.trigger:
+                    id: button_press_event
+                    event_type: "double_press"
+      # Triple Click
+      # Exposed as an event entity. To be used in automations inside Home Assistant
       - timing:
           - ON for at most 1s
           - OFF for at most 0.25s
@@ -425,26 +381,79 @@ binary_sensor:
           - ON for at most 1s
           - OFF for at least 0.25s
         then:
-          - event.trigger:
-              id: rotary_button_press_event
-              event_type: "tripple_press"
+          - if:
+              condition:
+                lambda: return !id(init_in_progress);
+              then:
+                - script.execute:
+                    id: play_sound
+                    priority: false
+                    sound_file: "center_button_triple_press_sound"
+                - event.trigger:
+                    id: button_press_event
+                    event_type: "triple_press"
+      # Long Press
+      # Exposed as an event entity. To be used in automations inside Home Assistant
+      - timing:
+          - ON for at least 1s
+        then:
+          - if:
+              condition:
+                lambda: return !id(init_in_progress);
+              then:
+                - script.execute:
+                    id: play_sound
+                    priority: false
+                    sound_file: "center_button_long_press_sound"
+                - light.turn_off: led_internal
+                - event.trigger:
+                    id: button_press_event
+                    event_type: "long_press"
+      # Factory Reset Warning
+      - timing:
+          - ON for at least 10s
+        then:
+          - light.turn_on:
+              brightness: 100%
+              red: 100%
+              green: 0%
+              blue: 0%
+              id: led_internal
+              effect: "Fast Pulse"
+          - script.execute:
+              id: play_sound
+              priority: true
+              sound_file: "factory_reset_initiated_sound"
+          - wait_until:
+              binary_sensor.is_off: user_button
+          - if:
+              condition:
+                lambda: return !id(factory_reset_requested);
+              then:
+                - light.turn_off: led_internal
+                - script.execute:
+                    id: play_sound
+                    priority: true
+                    sound_file: "factory_reset_cancelled_sound"
+      # Factory Reset Confirmed.
+      # Audible warning to prompt the user to release the button.
+      - timing:
+          - ON for at least 22s
+        then:
+          - script.execute:
+              id: play_sound
+              priority: true
+              sound_file: "factory_reset_confirmed_sound"
+          - light.turn_on:
+              brightness: 100%
+              red: 100%
+              green: 0%
+              blue: 0%
+              id: led_internal
+              effect: "None"
+          - lambda: id(factory_reset_requested) = true;
 
 sensor:
-  # The dial. Used to control volume.
-  - platform: rotary_encoder
-    id: dial
-    pin_a: GPIO47
-    pin_b: GPIO21
-    resolution: 1
-    on_clockwise:
-      - script.execute:
-          id: control_volume
-          increase_volume: true
-    on_anticlockwise:
-      - script.execute:
-          id: control_volume
-          increase_volume: false
-
   - platform: template
     id: next_timer
     name: "Next timer"
@@ -459,63 +468,129 @@ text_sensor:
     name: "Next timer name"
     icon: "mdi:timer"
 
-output:
-  - platform: ledc
-    id: speaker_led_red
-    pin: GPIO17
-  - platform: ledc
-    id: speaker_led_green
-    pin: GPIO16
-  - platform: ledc
-    id: speaker_led_blue
-    pin: GPIO15
-
 light:
-  - platform: rgb
-    id: led_speaker
-    name: "LED Speaker"
-    entity_category: config
-    disabled_by_default: true
-    red: speaker_led_red
-    green: speaker_led_green
-    blue: speaker_led_blue
-    default_transition_length: 0s
-    effects:
-      - pulse:
-          name: "Fast Pulse"
-          transition_length: 100ms
-          update_interval: 100ms
-          min_brightness: 50%
-          max_brightness: 100%
-      - pulse:
-          name: "Slow Pulse"
-          transition_length: 500ms
-          update_interval: 500ms
-          min_brightness: 50%
-          max_brightness: 100%
   - platform: esp32_rmt_led_strip
-    id: led_respeaker_onboard
-    name: LED Respeaker onboard
+    id: led_internal
+    internal: true
     rgb_order: GRB
     pin: GPIO1
     num_leds: 1
-    rmt_symbols: 48
+    rmt_symbols: 192
     chipset: ws2812
-    entity_category: config
     default_transition_length: 0s
     effects:
-      - pulse:
+      - addressable_lambda:
           name: "Fast Pulse"
-          transition_length: 100ms
-          update_interval: 100ms
-          min_brightness: 50%
-          max_brightness: 100%
-      - pulse:
+          update_interval: 10ms
+          lambda: |-
+            static float fraction = 0.0;
+            static float step = 0.05;
+            static bool increasing = true;
+
+            auto values = id(led_internal)->current_values;
+            Color color(values.get_red() * 255, values.get_green() * 255, values.get_blue() * 255);
+            it[0].set_rgb(color.red * fraction,
+                             color.green * fraction,
+                             color.blue * fraction);
+
+            fraction += (step * (increasing ? 1 : -1));
+            if (fraction > 1.0) {
+              fraction = 1.0;
+              increasing = !increasing;
+            } else if (fraction < 0.0) {
+              fraction = 0.0;
+              increasing = !increasing;
+            }
+
+      - addressable_lambda:
           name: "Slow Pulse"
-          transition_length: 500ms
-          update_interval: 500ms
-          min_brightness: 50%
-          max_brightness: 100%
+          update_interval: 30ms
+          lambda: |-
+            static float fraction = 0.0;
+            static float step = 0.05;
+            static bool increasing = true;
+
+            auto values = id(led_internal)->current_values;
+            Color color(values.get_red() * 255, values.get_green() * 255, values.get_blue() * 255);
+            it[0].set_rgb(color.red * fraction,
+                             color.green * fraction,
+                             color.blue * fraction);
+
+            fraction += (step * (increasing ? 1 : -1));
+            if (fraction > 1.0) {
+              fraction = 1.0;
+              increasing = !increasing;
+            } else if (fraction < 0.0) {
+              fraction = 0.0;
+              increasing = !increasing;
+            }
+  # User facing LED.
+  # Exposed to be used by the user.
+  - platform: partition
+    id: led_respeaker_onboard
+    name: LED Respeaker onboard
+    entity_category: config
+    icon: "mdi:circle-outline"
+    default_transition_length: 0ms
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_off:
+      - script.execute: control_leds
+    initial_state:
+      color_mode: rgb
+      brightness: 100%
+      red: 9.4%
+      green: 73.3%
+      blue: 94.9%
+    segments:
+      - id: led_internal
+        from: 0
+        to: 0
+    effects:
+      - addressable_lambda:
+          name: "Fast Pulse"
+          update_interval: 10ms
+          lambda: |-
+            static float fraction = 0.0;
+            static float step = 0.05;
+            static bool increasing = true;
+
+            auto values = id(led_respeaker_onboard)->current_values;
+            Color color(values.get_red() * 255, values.get_green() * 255, values.get_blue() * 255);
+            it[0].set_rgb(color.red * fraction,
+                             color.green * fraction,
+                             color.blue * fraction);
+
+            fraction += (step * (increasing ? 1 : -1));
+            if (fraction > 1.0) {
+              fraction = 1.0;
+              increasing = !increasing;
+            } else if (fraction < 0.0) {
+              fraction = 0.0;
+              increasing = !increasing;
+            }
+
+      - addressable_lambda:
+          name: "Slow Pulse"
+          update_interval: 30ms
+          lambda: |-
+            static float fraction = 0.0;
+            static float step = 0.05;
+            static bool increasing = true;
+
+            auto values = id(led_respeaker_onboard)->current_values;
+            Color color(values.get_red() * 255, values.get_green() * 255, values.get_blue() * 255);
+            it[0].set_rgb(color.red * fraction,
+                             color.green * fraction,
+                             color.blue * fraction);
+
+            fraction += (step * (increasing ? 1 : -1));
+            if (fraction > 1.0) {
+              fraction = 1.0;
+              increasing = !increasing;
+            } else if (fraction < 0.0) {
+              fraction = 0.0;
+              increasing = !increasing;
+            }
   - platform: esp32_rmt_led_strip
     id: led_esp_onboard
     name: LED ESP onboard
@@ -539,31 +614,32 @@ event:
     event_types:
       - double_press
       - triple_press
-
-  - platform: template
-    id: rotary_button_press_event
-    name: "Rotary Button press"
-    icon: mdi:button-pointer
-    device_class: button
-    event_types:
-      - double_press
-      - triple_press
+      - long_press
 
 script:
   # Master script controlling the LEDs, based on different conditions : initialization in progress, wifi and api connected and voice assistant phase.
   # For the sake of simplicity and re-usability, the script calls child scripts defined below.
   # This script will be called every time one of these conditions is changing.
   - id: control_leds
+    mode: restart
     then:
       - lambda: |
+          if (id(respeaker).is_failed()) {
+            id(control_leds_respeaker_startup_failed).execute();
+            return;
+          }
           id(check_if_timers_active).execute();
           if (id(is_timer_active)){
             id(fetch_first_active_timer).execute();
           }
-          if (id(init_in_progress)) {
+          if (id(improv_ble_in_progress)) {
+            id(control_leds_improv_ble_state).execute();
+          } else if (id(init_in_progress)) {
             id(control_leds_init_state).execute();
           } else if (!id(wifi_id).is_connected() || !id(api_id).is_connected()){
             id(control_leds_no_ha_connection_state).execute();
+          } else if (id(user_button).state) {
+            id(control_leds_center_button_touched).execute();
           } else if (id(timer_ringing).state) {
             id(control_leds_timer_ringing).execute();
           } else if (id(voice_assistant_phase) == ${voice_assist_waiting_for_command_phase_id}) {
@@ -580,13 +656,21 @@ script:
             id(control_leds_voice_assistant_not_ready_phase).execute();
           } else if (id(is_timer_active)) {
             id(control_leds_timer_ticking).execute();
-          } else if (id(mic_mute_state).state) {
-            id(control_leds_muted_or_silent).execute();
-          } else if (id(external_media_player).volume == 0.0f || id(external_media_player).is_muted()) {
-            id(control_leds_muted_or_silent).execute();
           } else if (id(voice_assistant_phase) == ${voice_assist_idle_phase_id}) {
             id(control_leds_voice_assistant_idle_phase).execute();
           }
+
+  # Script executed during Improv BLE
+  # Warm White slow pulse
+  - id: control_leds_improv_ble_state
+    then:
+      - light.turn_on:
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
+          red: 100%
+          green: 89%
+          blue: 71%
+          id: led_internal
+          effect: "Slow Pulse"
 
   # Script executed during initialization
   # Fast Blue pulse if Wifi is connected, Else slow blue pulse
@@ -597,48 +681,53 @@ script:
             wifi.connected:
           then:
             - light.turn_on:
-                brightness: 50%
+                brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
                 red: 9%
                 green: 73%
                 blue: 95%
-                id: led_speaker
-                effect: "Fast pulse"
+                id: led_internal
+                effect: "Fast Pulse"
           else:
             - light.turn_on:
-                brightness: 50%
+                brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
                 red: 9%
                 green: 73%
                 blue: 95%
-                id: led_speaker
+                id: led_internal
                 effect: "Slow Pulse"
   # Script executed when the device has no connection to Home Assistant
   # Red slow pulse (This will be visible during HA updates for example)
   - id: control_leds_no_ha_connection_state
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_internal
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is idle (waiting for a wake word)
   # Nothing
   - id: control_leds_voice_assistant_idle_phase
     then:
-      - light.turn_off: led_speaker
+      - light.turn_off: led_internal
+      - if:
+          condition:
+            light.is_on: led_respeaker_onboard
+          then:
+            light.turn_on: led_respeaker_onboard
 
   # Script executed when the voice assistant is waiting for a command (After the wake word)
-  # Slow purple pulse
+  # Slow blue pulse
   - id: control_leds_voice_assistant_waiting_for_command_phase
     then:
       - light.turn_on:
-          brightness: 50%
-          red: 1
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
+          red: 0
           green: 0.2
           blue: 1
-          id: led_speaker
+          id: led_internal
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is listening to a command
@@ -646,11 +735,11 @@ script:
   - id: control_leds_voice_assistant_listening_for_command_phase
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 1
           green: 0.2
           blue: 1
-          id: led_speaker
+          id: led_internal
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is thinking to a command
@@ -658,11 +747,11 @@ script:
   - id: control_leds_voice_assistant_thinking_phase
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 1
           green: 0.2
           blue: 1
-          id: led_speaker
+          id: led_internal
           effect: "Fast Pulse"
 
   # Script executed when the voice assistant is replying to a command
@@ -670,11 +759,11 @@ script:
   - id: control_leds_voice_assistant_replying_phase
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 0.2
           green: 1
           blue: 1
-          id: led_speaker
+          id: led_internal
           effect: "Slow Pulse"
 
   # Script executed when the voice assistant is in error
@@ -682,87 +771,71 @@ script:
   - id: control_leds_voice_assistant_error_phase
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_internal
           effect: "Fast Pulse"
-
-  # Script executed when the voice assistant is muted or silent
-  # The LED turns red
-  - id: control_leds_muted_or_silent
-    then:
-      - light.turn_on:
-          brightness: !lambda return max( id(led_speaker).current_values.get_brightness() , 0.2f );
-          red: 1
-          green: 0
-          blue: 0
-          id: led_speaker
-          effect: "none"
 
   # Script executed when the voice assistant is not ready
   - id: control_leds_voice_assistant_not_ready_phase
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 1
           green: 0
           blue: 0
-          id: led_speaker
+          id: led_internal
           effect: "Slow Pulse"
+
+  # Script executed when the center button is touched
+  # The LED turns on blue
+  - id: control_leds_center_button_touched
+    then:
+      - light.turn_on:
+          brightness: !lambda return min ( max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f ) + 0.1f , 1.0f );
+          red: 0
+          green: 0
+          blue: 1
+          id: led_internal
+          effect: "None"
 
   # Script executed when the timer is ringing, to control the LEDs
   # The LED blinks green.
   - id: control_leds_timer_ringing
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return min ( max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f ) + 0.1f , 1.0f );
           red: 0
           green: 1
           blue: 0
-          id: led_speaker
+          id: led_internal
           effect: "Fast Pulse"
+
   # Script executed when the timer is ticking, to control the LEDs
   # Slow dim while pulse.
   - id: control_leds_timer_ticking
     then:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 0.3
           green: 0.3
           blue: 0.3
-          id: led_speaker
+          id: led_internal
           effect: "Slow Pulse"
 
-  # Script executed when the volume is increased/decreased from the dial
-  - id: control_volume
-    mode: restart
-    parameters:
-      increase_volume: bool # True: Increase volume / False: Decrease volume.
+  # Script executed if respeaker startup failed
+  # Static red with black
+  - id: control_leds_respeaker_startup_failed
     then:
-      - delay: 16ms
-      - if:
-          condition:
-            lambda: return increase_volume;
-          then:
-            - media_player.volume_up:
-                id: external_media_player
-          else:
-            - media_player.volume_down:
-                id: external_media_player
-      - script.execute: control_leds
-      - delay: 1s
-      - sensor.rotary_encoder.set_value:
-          id: dial
-          value: 0
-
-  # Script executed when the play/pause button is pressed
-  - id: control_media_player_play_pause
-    then:
-      - media_player.toggle:
-          id: external_media_player
-
+      - light.turn_on:
+          brightness: !lambda return 0.3f;
+          red: 1
+          green: 0
+          blue: 0
+          id: led_internal
+          effect: "None"
   # Script executed when the timer is ringing, to playback sounds.
   - id: ring_timer
     then:
@@ -1077,34 +1150,34 @@ respeaker_lite:
     md5: 9297155d1bf3eb21a9d4db52a89ea0c6
     on_begin:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 50%
           green: 50%
           blue: 50%
-          id: led_respeaker_onboard
+          id: led_internal
           effect: "Slow Pulse"
     on_end:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 0%
           green: 100%
           blue: 0%
-          id: led_respeaker_onboard
+          id: led_internal
           effect: "Fast Pulse"
       - delay: 3s
       - light.turn_off:
-          id: led_respeaker_onboard
+          id: led_internal
     on_error:
       - light.turn_on:
-          brightness: 50%
+          brightness: !lambda return max( id(led_respeaker_onboard).current_values.get_brightness() , 0.2f );
           red: 100%
           green: 0%
           blue: 0%
-          id: led_respeaker_onboard
+          id: led_internal
           effect: "Fast Pulse"
       - delay: 3s
       - light.turn_off:
-          id: led_respeaker_onboard
+          id: led_internal
 
 external_components:
   - source:
@@ -1181,6 +1254,8 @@ micro_wake_word:
                                 id: external_media_player
                           # Start the voice assistant and play the wake sound, if enabled
                           else:
+                            - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+                            - script.execute: control_leds
                             - script.execute:
                                 id: play_sound
                                 priority: true
@@ -1273,6 +1348,8 @@ voice_assistant:
               sound_file: "error_cloud_expired"
   # When the voice assistant starts: Play a wake up sound, duck audio.
   on_start:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+    - script.execute: control_leds
     - mixer_speaker.apply_ducking:
         id: media_mixing_input
         decibel_reduction: 20 # Number of dB quieter; higher implies more quiet, 0 implies full volume
