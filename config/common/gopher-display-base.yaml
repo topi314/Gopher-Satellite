@@ -112,12 +112,6 @@ logger:
     sensor: WARN # avoids logging debug sensor updates
   # hardware_uart: uart0 #Uncomment to see serial logs via USB connection. Comment out after debufgging - this line introduces noise on speaker...
 
-select:
-  - platform: logger
-    id: logger_select
-    name: Logger Level
-    disabled_by_default: true
-
 debug:
   update_interval: 5s
 
@@ -1358,6 +1352,10 @@ select:
           id(hey_jarvis).set_probability_cutoff(212);   // 0.83
           id(hey_mycroft).set_probability_cutoff(237);  // 0.93
         }
+  - platform: logger
+    id: logger_select
+    name: Logger Level
+    disabled_by_default: true
 
 voice_assistant:
   id: va
