@@ -169,11 +169,6 @@ globals:
     type: int
     restore_value: false
     initial_value: ${voice_assist_not_ready_phase_id}
-  # Global variable storing the time zone
-  - id: saved_time_zone
-    type: std::string
-    restore_value: true
-    initial_value: '"UTC0"'
   # Global variable storing the first active timer
   - id: first_active_timer
     type: voice_assistant::Timer
@@ -181,10 +176,6 @@ globals:
   # Global variable storing if a timer is active
   - id: is_timer_active
     type: bool
-    restore_value: false
-  # Global variable storing the current ringing timer
-  - id: current_ringing_timer
-    type: voice_assistant::Timer
     restore_value: false
 
 # Time sync from Home Assistant
@@ -257,8 +248,6 @@ switch:
     on_turn_off:
       # Disable stop wake word
       - micro_wake_word.disable_model: stop
-      # Reset the current ringing timer
-      - lambda: id(current_ringing_timer) = voice_assistant::Timer();
       - script.execute: disable_repeat
       # Stop any current annoucement (ie: stop the timer ring mid playback)
       - if:
@@ -286,8 +275,6 @@ switch:
           duration: 0.0s
       # Enable stop wake word
       - micro_wake_word.enable_model: stop
-      # Save the current ringing timer so we can display it on the screen
-      - lambda: id(current_ringing_timer) = id(first_active_timer);
       # Ring timer
       - script.execute: ring_timer
       # Show the timer on the screen
