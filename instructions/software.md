@@ -12,7 +12,7 @@ So now there's no need to update DFU firmware. Woohoo!
 
 ### Flashing ESPHome configuration to ESP32-S3 board
 
-There's a configuration available: [dashboard](/config/gopher-dashboard.yaml). Also you will need to copy [base config YAML](/config/common/gopher-base.yaml) into `common` directory in your ESPHome root folder. Alternatively, you can copy everything from `gopher-base.yaml` to the chosen config and merge everything inside.
+There's a configuration available: [dashboard](/config/gopher-dashboard.yaml). Also you will need to copy [base config YAML](/config/common/gopher-display-base.yaml) into `common` directory in your ESPHome root folder. Alternatively, you can copy everything from `gopher-display-base.yaml` to the chosen config and merge everything inside.
 
 Build the firmware with ESPHome and flash it with your method of choice.
 
