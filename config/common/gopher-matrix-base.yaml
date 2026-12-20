@@ -12,6 +12,7 @@
 #   Speaker amplifier enable: GPIO11 (active high)
 #   I2C: SDA GPIO47, SCL GPIO48 (ES8311, ES7210, SHTC3, QMI8658, PCF85063)
 #   The ES8311 output is wired back into ES7210 MIC3 as echo reference.
+#   GPIO header: GND, 3V3, IO46 (PIR motion sensor), IO45 (free)
 #
 # Echo cancellation: there is no XMOS chip as on the ReSpeaker. The ES7210 runs
 # in 4-slot TDM so the speaker reference arrives next to both microphones, and
@@ -177,6 +178,18 @@ globals:
 time:
   - platform: homeassistant
     id: homeassistant_time
+    # Copy each sync from Home Assistant into the onboard clock.
+    on_time_sync:
+      - pcf85063.write_time:
+          id: rtc_time
+  # Onboard PCF85063 real-time clock. It sets the time at boot, before Home
+  # Assistant connects, and keeps it when Home Assistant is unreachable. All
+  # time sources set the same system clock, so code that reads
+  # homeassistant_time also gets the clock's time.
+  - platform: pcf85063
+    id: rtc_time
+    i2c_id: internal_i2c
+    address: 0x51
 
 output:
   # Speaker amplifier (NS4150B). esp_audio_stack turns it on while it plays.
@@ -309,6 +322,20 @@ switch:
       - lambda: id(snooze_until) = 0;
 
 binary_sensor:
+  # HC-SR501 PIR motion sensor: OUT to IO46 on the GPIO header, VCC to the 5V
+  # terminal (it needs 4.5 V or more), GND to the header. Set its jumper to H
+  # (repeat trigger) and its hold time pot to the minimum: the delayed_off
+  # below sets how long Motion stays on. GPIO46 is a strapping pin, but it only
+  # matters when the BOOT button is held at power-up.
+  - platform: gpio
+    id: motion
+    name: "Motion"
+    device_class: motion
+    pin:
+      number: GPIO46
+      ignore_strapping_warning: true
+    filters:
+      - delayed_off: 30s
   - platform: template
     id: snooze_pending
     name: "Snooze pending"
@@ -318,6 +345,10 @@ binary_sensor:
 sensor:
   # Onboard SHTC3. It sits on the board, so the ESP32 warms it a little: adjust
   # the offset filters against a reference thermometer if needed.
+  # Temperature inside the ESP32-S3 chip, not the room: for diagnostics.
+  - platform: internal_temperature
+    name: "Internal temperature"
+    entity_category: diagnostic
   - platform: shtcx
     i2c_id: internal_i2c
     address: 0x70
