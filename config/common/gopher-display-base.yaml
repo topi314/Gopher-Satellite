@@ -51,13 +51,6 @@ esphome:
   on_boot:
     - priority: 375
       then:
-        # Reset next timer and next timer name
-        - sensor.template.publish:
-            id: next_timer
-            state: -1
-        - text_sensor.template.publish:
-            id: next_timer_name
-            state: "-1"
         # Run the script to refresh the LED status
         - script.execute: control_leds
         # If after 10 minutes, the device is still initializing (It did not yet connect to Home Assistant), turn off the init_in_progress variable and run the script to refresh the LED status
@@ -180,6 +173,10 @@ globals:
   # Global variable storing if a timer is active
   - id: is_timer_active
     type: bool
+    restore_value: false
+  # Name of the timer that rang last, for the timer ringing page
+  - id: ringing_timer_name
+    type: std::string
     restore_value: false
   # Time (epoch) at which a snoozed ring starts again, 0 = no snooze.
   - id: snooze_until
@@ -533,15 +530,6 @@ sensor:
                 id: control_volume
                 increase_volume: false
 
-  - platform: template
-    id: next_timer
-    name: "Next timer"
-    update_interval: never
-    device_class: duration
-    unit_of_measurement: s
-    icon: "mdi:timer"
-    accuracy_decimals: 0
-
   - platform: homeassistant
     id: current_song_duration
     entity_id: ${media_player_entity_id}
@@ -559,11 +547,6 @@ sensor:
         - script.execute: update_display
 
 text_sensor:
-  - platform: template
-    id: next_timer_name
-    name: "Next timer name"
-    icon: "mdi:timer"
-
   - platform: homeassistant
     id: ha_media_player
     entity_id: ${media_player_entity_id}
@@ -1586,47 +1569,15 @@ voice_assistant:
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
   on_timer_finished:
+    - lambda: id(ringing_timer_name) = timer.name;
     - switch.turn_on: timer_ringing
-    - lambda: |
-        id(next_timer).publish_state(-1);
-        id(next_timer_name).publish_state("-");
   on_timer_started:
-    - lambda: |
-        id(check_if_timers_active).execute();
-        if (id(is_timer_active)) {
-          id(fetch_first_active_timer).execute();
-          id(next_timer).publish_state(id(first_active_timer).seconds_left);
-          id(next_timer_name).publish_state(id(first_active_timer).name);
-        }
     - script.execute: control_leds
   on_timer_cancelled:
-    - lambda: |
-        id(check_if_timers_active).execute();
-        if (id(is_timer_active)) {
-          id(fetch_first_active_timer).execute();
-          id(next_timer).publish_state(id(first_active_timer).seconds_left);
-          id(next_timer_name).publish_state(id(first_active_timer).name);
-        } else {
-          id(next_timer).publish_state(-1);
-          id(next_timer_name).publish_state("-");
-        }
     - script.execute: control_leds
   on_timer_updated:
-    - lambda: |
-        id(check_if_timers_active).execute();
-        if (id(is_timer_active)) {
-          id(fetch_first_active_timer).execute();
-          id(next_timer).publish_state(id(first_active_timer).seconds_left);
-          id(next_timer_name).publish_state(id(first_active_timer).name);
-        }
     - script.execute: control_leds
   on_timer_tick:
-    - lambda: |
-        id(fetch_first_active_timer).execute();
-        int seconds_left = id(first_active_timer).seconds_left;
-        if (std::abs(seconds_left) % 5 == 0) {
-          id(next_timer).publish_state(seconds_left);
-        }
     - script.execute: control_leds
 
 number:
@@ -1894,10 +1845,10 @@ display:
       - id: timer_ringing_page
         lambda: |
           it.printf(64, 16, id(icons_32), TextAlign::CENTER, "\U0000e7f7");
-          if (id(next_timer_name).state == "-1" || id(next_timer_name).state == "") {
+          if (id(ringing_timer_name).empty()) {
             it.printf(64, 32, id(font_16), TextAlign::CENTER, "Timer Finished");
           } else {
-            it.printf(64, 32, id(font_16), TextAlign::CENTER, "%s finished", id(next_timer_name).state.c_str());
+            it.printf(64, 32, id(font_16), TextAlign::CENTER, "%s finished", id(ringing_timer_name).c_str());
           }
 
 graphical_display_menu:

@@ -60,13 +60,6 @@ esphome:
   on_boot:
     - priority: 375
       then:
-        # Reset next timer and next timer name
-        - sensor.template.publish:
-            id: next_timer
-            state: -1
-        - text_sensor.template.publish:
-            id: next_timer_name
-            state: "-1"
         # If after 10 minutes the device is still initializing (it did not yet
         # connect to Home Assistant), stop waiting, so sounds play again.
         - delay: 10min
@@ -169,14 +162,6 @@ globals:
     type: int
     restore_value: false
     initial_value: ${voice_assist_not_ready_phase_id}
-  # Global variable storing the first active timer
-  - id: first_active_timer
-    type: voice_assistant::Timer
-    restore_value: false
-  # Global variable storing if a timer is active
-  - id: is_timer_active
-    type: bool
-    restore_value: false
   # Time (epoch) at which a snoozed ring starts again, 0 = no snooze.
   - id: snooze_until
     type: time_t
@@ -331,14 +316,6 @@ binary_sensor:
     lambda: return id(snooze_until) != 0;
 
 sensor:
-  - platform: template
-    id: next_timer
-    name: "Next timer"
-    update_interval: never
-    device_class: duration
-    unit_of_measurement: s
-    icon: "mdi:timer"
-    accuracy_decimals: 0
   # Onboard SHTC3. It sits on the board, so the ESP32 warms it a little: adjust
   # the offset filters against a reference thermometer if needed.
   - platform: shtcx
@@ -355,12 +332,6 @@ sensor:
       name: "Humidity"
       filters:
         - offset: 0.0
-
-text_sensor:
-  - platform: template
-    id: next_timer_name
-    name: "Next timer name"
-    icon: "mdi:timer"
 
 script:
   # Script executed when the timer is ringing, to playback sounds.
@@ -417,32 +388,6 @@ script:
               .set_announcement(true)
               .perform();
           }
-
-  # Script used to fetch the first active timer (Stored in global first_active_timer)
-  - id: fetch_first_active_timer
-    then:
-      - lambda: |
-          const auto &timers = id(va).get_timers();
-          auto output_timer = *timers.begin();
-          for (const auto &timer : timers) {
-            if (timer.is_active && timer.seconds_left <= output_timer.seconds_left) {
-              output_timer = timer;
-            }
-          }
-          id(first_active_timer) = output_timer;
-
-  # Script used to check if a timer is active (Stored in global is_timer_active)
-  - id: check_if_timers_active
-    then:
-      - lambda: |
-          const auto &timers = id(va).get_timers();
-          bool output = false;
-          for (const auto &timer : timers) {
-            if (timer.is_active) {
-              output = true;
-            }
-          }
-          id(is_timer_active) = output;
 
   # Stops a ring after 15 minutes. timer_ringing's on_turn_off stops this script.
   - id: ring_timeout
@@ -954,43 +899,6 @@ voice_assistant:
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
   on_timer_finished:
     - switch.turn_on: timer_ringing
-    - lambda: |
-        id(next_timer).publish_state(-1);
-        id(next_timer_name).publish_state("-");
-  on_timer_started:
-    - lambda: |
-        id(check_if_timers_active).execute();
-        if (id(is_timer_active)) {
-          id(fetch_first_active_timer).execute();
-          id(next_timer).publish_state(id(first_active_timer).seconds_left);
-          id(next_timer_name).publish_state(id(first_active_timer).name);
-        }
-  on_timer_cancelled:
-    - lambda: |
-        id(check_if_timers_active).execute();
-        if (id(is_timer_active)) {
-          id(fetch_first_active_timer).execute();
-          id(next_timer).publish_state(id(first_active_timer).seconds_left);
-          id(next_timer_name).publish_state(id(first_active_timer).name);
-        } else {
-          id(next_timer).publish_state(-1);
-          id(next_timer_name).publish_state("-");
-        }
-  on_timer_updated:
-    - lambda: |
-        id(check_if_timers_active).execute();
-        if (id(is_timer_active)) {
-          id(fetch_first_active_timer).execute();
-          id(next_timer).publish_state(id(first_active_timer).seconds_left);
-          id(next_timer_name).publish_state(id(first_active_timer).name);
-        }
-  on_timer_tick:
-    - lambda: |
-        id(fetch_first_active_timer).execute();
-        int seconds_left = id(first_active_timer).seconds_left;
-        if (std::abs(seconds_left) % 5 == 0) {
-          id(next_timer).publish_state(seconds_left);
-        }
 
 number:
   # Microphone level after echo cancellation, for the wake word and the voice
