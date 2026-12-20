@@ -16,32 +16,36 @@ substitutions:
   voice_assist_error_phase_id: "11"
   # Change this to true in case you ahve a hidden SSID at home.
   hidden_ssid: "false"
-  # Substitutions for audio files
+  # Release of Respeaker-ESPHome-integration that this firmware uses.
+  # It selects the respeaker_lite component and the built-in sounds.
+  respeaker_lite_ref: 2026.12.6
+  # Substitutions for audio files. The built-in sounds are Ogg Opus copies of
+  # the Voice PE sounds, pinned with respeaker_lite_ref.
   jack_connected_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/jack_connected.flac
   jack_disconnected_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/jack_disconnected.flac
-  mute_switch_on_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/mute_switch_on.flac
-  mute_switch_off_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/mute_switch_off.flac
-  timer_finished_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/timer_finished.flac
-  wake_word_triggered_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/wake_word_triggered.flac
-  center_button_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_press.flac
-  center_button_double_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_double_press.flac
-  center_button_triple_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_triple_press.flac
-  center_button_long_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_long_press.flac
-  factory_reset_initiated_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/factory_reset_initiated.mp3
-  factory_reset_cancelled_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/factory_reset_cancelled.mp3
-  factory_reset_confirmed_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/factory_reset_confirmed.mp3
+  mute_switch_on_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/mute_switch_on.opus
+  mute_switch_off_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/mute_switch_off.opus
+  timer_finished_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/timer_finished.opus
+  wake_word_triggered_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/wake_word_triggered.opus
+  center_button_press_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/center_button_press.opus
+  center_button_double_press_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/center_button_double_press.opus
+  center_button_triple_press_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/center_button_triple_press.opus
+  center_button_long_press_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/center_button_long_press.opus
+  factory_reset_initiated_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/factory_reset_initiated.opus
+  factory_reset_cancelled_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/factory_reset_cancelled.opus
+  factory_reset_confirmed_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/factory_reset_confirmed.opus
   easter_egg_tick_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/easter_egg_tick.mp3
   easter_egg_tada_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/easter_egg_tada.mp3
-  error_cloud_expired_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/error_cloud_expired.mp3
+  error_cloud_expired_sound_file: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/sounds/error_cloud_expired.opus
 
 esphome:
   project:
     name: topi314.Gopher Satellite
-    version: 2026.9.0
+    version: 2026.12.6
   name: gopher-satellite
   friendly_name: Gopher Satellite
   name_add_mac_suffix: true
-  min_version: 2026.9.0
+  min_version: 2026.12.0
   platformio_options:
     board_build.flash_mode: dio
   on_boot:
@@ -77,6 +81,10 @@ esp32:
   framework:
     type: esp-idf
     version: recommended
+    advanced:
+      # Link only the generic flash driver to save IRAM. ESP-IDF falls back to
+      # it for any vendor, so a DevKitC clone with other flash still boots.
+      flash_chip: generic
     sdkconfig_options:
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
       CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
@@ -175,6 +183,11 @@ globals:
   - id: is_timer_active
     type: bool
     restore_value: false
+  # Time (epoch) at which a snoozed ring starts again, 0 = no snooze.
+  - id: snooze_until
+    type: time_t
+    restore_value: yes
+    initial_value: '0'
   # Set when a factory reset is confirmed. The device resets once the button is released.
   - id: factory_reset_requested
     type: bool
@@ -245,16 +258,24 @@ switch:
                 priority: false
                 sound_file: "mute_switch_off_sound"
             - script.execute: control_leds
-  # Internal switch to track when a timer is ringing on the device.
+  # On while a timer rings on the device. Turning it on from Home Assistant
+  # rings the device, turning it off stops the ringing. Named as on Voice PE,
+  # so automations written for it work here.
   - platform: template
     id: timer_ringing
+    name: Timer ringing
+    icon: "mdi:timer-alert"
     optimistic: true
-    internal: true
     restore_mode: ALWAYS_OFF
     on_turn_off:
-      # Disable stop wake word
+      - script.stop: ring_timeout
+      # Disable stop and snooze wake words
       - micro_wake_word.disable_model: stop
+      - micro_wake_word.disable_model: snooze
       - script.execute: disable_repeat
+      - script.execute:
+          id: apply_wake_word_sensitivity
+          ringing: false
       # Stop any current announcement (ie: stop the timer ring mid playback)
       - if:
           condition:
@@ -272,22 +293,45 @@ switch:
       # Refresh the LED ring
       - script.execute: control_leds
     on_turn_on:
+      # Any wake word stops the ring without verification: use the normal cutoffs
+      - script.execute:
+          id: apply_wake_word_sensitivity
+          ringing: true
       # Duck audio
       - mixer_speaker.apply_ducking:
           id: media_mixing_input
           decibel_reduction: 20
           duration: 0.0s
-      # Enable stop wake word
+      # Enable stop wake word, and snooze wake word if snooze is on
       - micro_wake_word.enable_model: stop
+      - if:
+          condition:
+            switch.is_on: snooze_enabled
+          then:
+            - micro_wake_word.enable_model: snooze
       # Ring timer
       - script.execute: ring_timer
       # Refresh LED
       - script.execute: control_leds
-      # If 15 minutes have passed and the timer is still ringing, stop it.
-      - delay: 15min
-      - switch.turn_off: timer_ringing
+      # Stop the ring after 15 minutes. A script, not a delay here: a delay
+      # would survive turn-off and cut a later ring short.
+      - script.execute: ring_timeout
+  # Lets "Snooze" stop a ring and start it again after "Snooze duration".
+  - platform: template
+    id: snooze_enabled
+    name: "Snooze enabled"
+    icon: mdi:alarm-snooze
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_off:
+      - lambda: id(snooze_until) = 0;
 
 binary_sensor:
+  - platform: template
+    id: snooze_pending
+    name: "Snooze pending"
+    icon: mdi:alarm-snooze
+    lambda: return id(snooze_until) != 0;
   # User Button. Used for many things (See on_multi_click)
   - platform: gpio
     id: user_button
@@ -461,6 +505,7 @@ sensor:
     device_class: duration
     unit_of_measurement: s
     icon: "mdi:timer"
+    accuracy_decimals: 0
 
 text_sensor:
   - platform: template
@@ -472,11 +517,19 @@ light:
   - platform: esp32_rmt_led_strip
     id: led_internal
     internal: true
-    rgb_order: GRB
+    channel_colors: GRB
     pin: GPIO1
     num_leds: 1
     rmt_symbols: 192
-    chipset: ws2812
+    # Explicit timings, as on the Voice PE. The ws2812 preset sends no reset, and
+    # newer LEDs drop a frame that follows the last one within 280 us.
+    bit0_high: 300ns
+    bit0_low: 975ns
+    bit1_high: 650ns
+    bit1_low: 650ns
+    reset_low: 300us
+    reset_high: 0us
+    max_refresh_rate: 15ms
     default_transition_length: 0s
     effects:
       - addressable_lambda:
@@ -595,11 +648,17 @@ light:
     id: led_esp_onboard
     name: LED ESP onboard
     disabled_by_default: true
-    rgb_order: GRB
+    channel_colors: GRB
     pin: GPIO48
     num_leds: 1
     rmt_symbols: 48
-    chipset: ws2812
+    bit0_high: 300ns
+    bit0_low: 975ns
+    bit1_high: 650ns
+    bit1_low: 650ns
+    reset_low: 300us
+    reset_high: 0us
+    max_refresh_rate: 15ms
     entity_category: config
     default_transition_length: 0s
 
@@ -917,6 +976,68 @@ script:
           }
           id(is_timer_active) = output;
 
+  # Stops a ring after 15 minutes. timer_ringing's on_turn_off stops this script.
+  - id: ring_timeout
+    mode: restart
+    then:
+      - delay: 15min
+      - switch.turn_off: timer_ringing
+
+  # Sets the wake word cutoffs. When Home Assistant verifies the wake word,
+  # microWakeWord only proposes detections, so the cutoffs are lower. A ringing
+  # timer stops on any wake word without verification, so it keeps the normal
+  # cutoffs. "ringing" is a parameter, because the triggers of the timer_ringing
+  # switch run before the switch publishes its new state.
+  - id: apply_wake_word_sensitivity
+    parameters:
+      ringing: bool
+    then:
+      # Note probability cutoffs are set as a quantized uint8 value, each comment has the corresponding floating point cutoff
+      # These cutoffs apply only to the specific models included in the firmware: okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2
+      - lambda: |-
+          const StringRef sensitivity = id(wake_word_sensitivity).current_option();
+          if (id(va).is_wake_word_audio_active() && !ringing) {
+            uint8_t cutoff = 102;                         // 0.40
+            if (sensitivity == "Slightly sensitive") {
+              cutoff = 128;                               // 0.50
+            } else if (sensitivity == "Very sensitive") {
+              cutoff = 77;                                // 0.30
+            }
+            id(okay_nabu).set_probability_cutoff(cutoff);
+            id(hey_jarvis).set_probability_cutoff(cutoff);
+            id(hey_mycroft).set_probability_cutoff(cutoff);
+          } else if (sensitivity == "Slightly sensitive") {
+            id(okay_nabu).set_probability_cutoff(217);    // 0.85
+            id(hey_jarvis).set_probability_cutoff(247);   // 0.97
+            id(hey_mycroft).set_probability_cutoff(253);  // 0.99
+          } else if (sensitivity == "Moderately sensitive") {
+            id(okay_nabu).set_probability_cutoff(176);    // 0.69
+            id(hey_jarvis).set_probability_cutoff(235);   // 0.92
+            id(hey_mycroft).set_probability_cutoff(242);  // 0.95
+          } else if (sensitivity == "Very sensitive") {
+            id(okay_nabu).set_probability_cutoff(143);    // 0.56
+            id(hey_jarvis).set_probability_cutoff(212);   // 0.83
+            id(hey_mycroft).set_probability_cutoff(237);  // 0.93
+          }
+
+  # "Snooze" while ringing: stop the ring, and ring again after snooze_minutes.
+  # Needs the clock, because the deadline is a time. Without the clock the ring
+  # continues, so a snooze never loses a timer.
+  - id: snooze_ring
+    then:
+      - if:
+          condition:
+            lambda: return id(homeassistant_time).now().is_valid();
+          then:
+            - lambda: |-
+                id(snooze_until) = id(homeassistant_time).now().timestamp +
+                                   (time_t) id(snooze_minutes).state * 60;
+            - switch.turn_off: timer_ringing
+          else:
+            - logger.log:
+                level: WARN
+                format: "Snooze ignored: the device clock is not set"
+
   # Script used activate the stop word if the TTS step is long.
   # Why is this wrapped on a script?
   #   Becasue we want to stop the sequence if the TTS step is faster than that.
@@ -927,6 +1048,7 @@ script:
           condition:
             media_player.is_announcing:
               id: external_media_player
+          timeout: 5s
       - delay: 1s
       # Enable stop wake word
       - if:
@@ -954,39 +1076,35 @@ script:
             wake_word: !lambda return wake_word;
 
 i2s_audio:
-  - id: i2s_output
-    i2s_lrclk_pin:
-      number: GPIO7
-      allow_other_uses: true
-    i2s_bclk_pin:
-      number: GPIO8
-      allow_other_uses: true
-    i2s_mclk_pin:
-      number: GPIO9
-      allow_other_uses: true
-
-  - id: i2s_input
-    i2s_lrclk_pin:
-      number: GPIO7
-      allow_other_uses: true
-    i2s_bclk_pin:
-      number: GPIO8
-      allow_other_uses: true
-    i2s_mclk_pin:
-      number: GPIO9
-      allow_other_uses: true
+  # One full duplex bus: the microphones and the speaker share the clocks that
+  # the XMOS board drives.
+  - id: i2s_bus
+    full_duplex: true
+    i2s_lrclk_pin: GPIO7
+    i2s_bclk_pin: GPIO8
+    i2s_mclk_pin: GPIO9
 
 microphone:
+  # The XMOS board drives the I2S clocks at 48 kHz for the speaker and the
+  # microphones together, so the microphones run at 48 kHz too.
   - platform: i2s_audio
-    id: i2s_mics
+    id: i2s_mics_raw
     i2s_din_pin: GPIO19
     adc_type: external
     pdm: false
     sample_rate: 48000
     bits_per_sample: 32bit
     i2s_mode: secondary
-    i2s_audio_id: i2s_input
+    i2s_audio_id: i2s_bus
     channel: stereo
+  # Voice assistant and wake word need 16 kHz. Both channels stay. The XMOS
+  # output has no content above 8 kHz, so this keeps 1 frame of 3 with no
+  # filter. The stock resampler cuts 4 to 7.5 kHz by 2 to 17 dB.
+  - platform: decimator
+    id: i2s_mics
+    microphone:
+      microphone: i2s_mics_raw
+      channels: [0, 1]
 
 speaker:
   # Hardware speaker output
@@ -996,7 +1114,7 @@ speaker:
     i2s_mode: secondary
     i2s_dout_pin: GPIO20
     bits_per_sample: 32bit
-    i2s_audio_id: i2s_output
+    i2s_audio_id: i2s_bus
     dac_type: external
     channel: stereo
     timeout: never
@@ -1078,6 +1196,7 @@ media_source:
     id: sendspin_media_source
     codecs: [FLAC, PCM] # Prefer FLAC for Sendspin
     fixed_delay: 480 microseconds # The AIC3204 DAC used, as configured, delays audio by 480 microseconds
+    static_delay_adjustable: true # The speaker is external, so Music Assistant must be able to set its delay
 
 media_player:
   - platform: sendspin
@@ -1145,7 +1264,7 @@ respeaker_lite:
     id: firmware_version
     entity_category: config
   firmware:
-    url: https://github.com/respeaker/ReSpeaker_Lite/raw/refs/heads/master/xmos_firmwares/respeaker_lite_i2s_dfu_firmware_48k_v1.1.0_ch0-asr_ch1-mww.bin
+    url: https://github.com/formatBCE/Respeaker-ESPHome-integration/raw/${respeaker_lite_ref}/respeaker_lite_i2s_dfu_firmware_48k_v1.1.0.bin
     version: "1.1.0"
     md5: 9297155d1bf3eb21a9d4db52a89ea0c6
     on_begin:
@@ -1182,17 +1301,11 @@ respeaker_lite:
 external_components:
   - source:
       type: git
-      url: https://github.com/formatBCE/esphome
-      ref: respeaker_microphone
-    components:
-      - i2s_audio
-    refresh: 0s
-  - source:
-      type: git
-      url: https://github.com/formatBCE/Respeaker-Lite-ESPHome-integration
-      ref: main
+      url: https://github.com/formatBCE/Respeaker-ESPHome-integration
+      ref: ${respeaker_lite_ref}
     components:
       - respeaker_lite
+      - decimator
     refresh: 0s
 
 audio_dac:
@@ -1218,6 +1331,10 @@ micro_wake_word:
     - model: https://github.com/OHF-Voice/micro-wake-word/releases/download/stop/stop.json
       id: stop
       internal: true
+    # "Snooze": on only while a timer rings, if "Snooze enabled" is on.
+    - model: https://raw.githubusercontent.com/formatBCE/Respeaker-ESPHome-integration/${respeaker_lite_ref}/microwakeword/models/v2/snooze.json
+      id: snooze
+      internal: true
   vad:
     probability_cutoff: 0.05
   on_wake_word_detected:
@@ -1229,19 +1346,34 @@ micro_wake_word:
           - script.execute:
               id: send_wake_word_event
               wake_word: !lambda return wake_word;
-          # If a timer is ringing: Stop it, do not start the voice assistant (We can stop timer from voice!)
+          # If a timer is ringing: stop it, or snooze it. Do not start the voice assistant.
           - if:
               condition:
                 switch.is_on: timer_ringing
               then:
-                - switch.turn_off: timer_ringing
+                - if:
+                    condition:
+                      lambda: return wake_word == "Snooze";
+                    then:
+                      - logger.log:
+                          level: INFO
+                          format: "Wake word: snoozing the ringing timer"
+                      - script.execute: snooze_ring
+                    else:
+                      - logger.log:
+                          level: INFO
+                          format: "Wake word ignored: stopping the ringing timer"
+                      - switch.turn_off: timer_ringing
               # Stop voice assistant if running
               else:
                 - if:
                     condition:
                       voice_assistant.is_running:
                     then:
-                      voice_assistant.stop:
+                      - logger.log:
+                          level: INFO
+                          format: "Wake word ignored: stopping the running voice assistant"
+                      - voice_assistant.stop:
                     # Stop any other media player announcement
                     else:
                       - if:
@@ -1249,6 +1381,9 @@ micro_wake_word:
                             media_player.is_announcing:
                               id: external_media_player
                           then:
+                            - logger.log:
+                                level: INFO
+                                format: "Wake word ignored: stopping the announcement"
                             - media_player.stop:
                                 announcement: true
                                 id: external_media_player
@@ -1256,11 +1391,17 @@ micro_wake_word:
                           else:
                             - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
                             - script.execute: control_leds
-                            - script.execute:
-                                id: play_sound
-                                priority: true
-                                sound_file: "wake_word_triggered_sound"
-                            - delay: 300ms
+                            # Home Assistant verifies the wake word: play no sound, so the
+                            # command can follow the wake word.
+                            - if:
+                                condition:
+                                  lambda: return !id(va).is_wake_word_audio_active();
+                                then:
+                                  - script.execute:
+                                      id: play_sound
+                                      priority: true
+                                      sound_file: "wake_word_triggered_sound"
+                                  - delay: 300ms
                             - voice_assistant.start:
                                 wake_word: !lambda return wake_word;
 
@@ -1277,23 +1418,9 @@ select:
       - Moderately sensitive
       - Very sensitive
     on_value:
-      # Sets specific wake word probabilities computed for each particular model
-      # Note probability cutoffs are set as a quantized uint8 value, each comment has the corresponding floating point cutoff
-      # These cutoffs apply only to the specific models included in the firmware: okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2
-      lambda: |-
-        if (x == "Slightly sensitive") {
-          id(okay_nabu).set_probability_cutoff(217);    // 0.85
-          id(hey_jarvis).set_probability_cutoff(247);   // 0.97
-          id(hey_mycroft).set_probability_cutoff(253);  // 0.99
-        } else if (x == "Moderately sensitive") {
-          id(okay_nabu).set_probability_cutoff(176);    // 0.69
-          id(hey_jarvis).set_probability_cutoff(235);   // 0.92
-          id(hey_mycroft).set_probability_cutoff(242);  // 0.95
-        } else if (x == "Very sensitive") {
-          id(okay_nabu).set_probability_cutoff(143);    // 0.56
-          id(hey_jarvis).set_probability_cutoff(212);   // 0.83
-          id(hey_mycroft).set_probability_cutoff(237);  // 0.93
-        }
+      - script.execute:
+          id: apply_wake_word_sensitivity
+          ringing: !lambda return id(timer_ringing).state;
   - platform: logger
     id: logger_select
     name: Logger Level
@@ -1306,6 +1433,11 @@ voice_assistant:
     channels: 0
   media_player: external_media_player
   micro_wake_word: mww
+  # Used only when Home Assistant asks for it: microWakeWord then proposes
+  # detections at lower cutoffs and Home Assistant verifies them.
+  wake_word_audio:
+    buffer_duration: 1500ms
+    timeout: 2s
   use_wake_word: false
   noise_suppression_level: 0
   auto_gain: 0 dbfs
@@ -1318,6 +1450,10 @@ voice_assistant:
         then:
           - switch.turn_off: mic_mute_switch
     - lambda: id(init_in_progress) = false;
+    # Home Assistant tells on each connection if it verifies the wake word.
+    - script.execute:
+        id: apply_wake_word_sensitivity
+        ringing: !lambda return id(timer_ringing).state;
     - micro_wake_word.start:
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
@@ -1346,14 +1482,39 @@ voice_assistant:
               id: play_sound
               priority: true
               sound_file: "error_cloud_expired"
-  # When the voice assistant starts: Play a wake up sound, duck audio.
+    - if:
+        condition:
+          - lambda: return code == "wake-word-verification-timeout";
+        then:
+          - delay: 1s
+          - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+          - script.execute: control_leds
+  # When the voice assistant starts: duck audio. A wake word that Home Assistant
+  # verifies ducks audio only once it is accepted. Do not set the LED phase
+  # here: RUN_START can arrive after on_end (a run stopped before Home Assistant
+  # started it), and the LED would then stay on "waiting for command".
+  # on_listening sets that phase.
   on_start:
-    - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+    - if:
+        condition:
+          lambda: return !id(va).is_wake_word_audio_active();
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 20 # Number of dB quieter; higher implies more quiet, 0 implies full volume
+              duration: 0.0s # The duration of the transition (default is no transition)
+  on_wake_word_detected:
+    - if:
+        condition:
+          lambda: return id(va).is_wake_word_audio_active();
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 20
+              duration: 0.0s
+  on_wake_word_rejected:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
-    - mixer_speaker.apply_ducking:
-        id: media_mixing_input
-        decibel_reduction: 20 # Number of dB quieter; higher implies more quiet, 0 implies full volume
-        duration: 0.0s # The duration of the transition (default is no transition)
   on_listening:
     - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
     - script.execute: control_leds
@@ -1409,29 +1570,102 @@ voice_assistant:
         id(next_timer).publish_state(-1);
         id(next_timer_name).publish_state("-");
   on_timer_started:
-    - script.execute: control_leds
     - lambda: |
-        id(next_timer).publish_state(id(first_active_timer).seconds_left);
-        id(next_timer_name).publish_state(id(first_active_timer).name);
+        id(check_if_timers_active).execute();
+        if (id(is_timer_active)) {
+          id(fetch_first_active_timer).execute();
+          id(next_timer).publish_state(id(first_active_timer).seconds_left);
+          id(next_timer_name).publish_state(id(first_active_timer).name);
+        }
+    - script.execute: control_leds
   on_timer_cancelled:
-    - script.execute: control_leds
     - lambda: |
-        id(next_timer).publish_state(id(first_active_timer).seconds_left);
-        id(next_timer_name).publish_state(id(first_active_timer).name);
+        id(check_if_timers_active).execute();
+        if (id(is_timer_active)) {
+          id(fetch_first_active_timer).execute();
+          id(next_timer).publish_state(id(first_active_timer).seconds_left);
+          id(next_timer_name).publish_state(id(first_active_timer).name);
+        } else {
+          id(next_timer).publish_state(-1);
+          id(next_timer_name).publish_state("-");
+        }
+    - script.execute: control_leds
   on_timer_updated:
-    - script.execute: control_leds
     - lambda: |
-        id(next_timer).publish_state(id(first_active_timer).seconds_left);
-        id(next_timer_name).publish_state(id(first_active_timer).name);
+        id(check_if_timers_active).execute();
+        if (id(is_timer_active)) {
+          id(fetch_first_active_timer).execute();
+          id(next_timer).publish_state(id(first_active_timer).seconds_left);
+          id(next_timer_name).publish_state(id(first_active_timer).name);
+        }
+    - script.execute: control_leds
   on_timer_tick:
-    - script.execute: control_leds
     - lambda: |
+        id(fetch_first_active_timer).execute();
         int seconds_left = id(first_active_timer).seconds_left;
         if (std::abs(seconds_left) % 5 == 0) {
-          id(next_timer).publish_state(seconds_left); 
+          id(next_timer).publish_state(seconds_left);
         }
+    - script.execute: control_leds
+
+number:
+  # Nine minutes, as bedside clocks have done since the 1950s.
+  - platform: template
+    id: snooze_minutes
+    name: "Snooze duration"
+    icon: mdi:alarm-snooze
+    optimistic: true
+    restore_value: true
+    initial_value: 9
+    min_value: 1
+    max_value: 60
+    step: 1
+    unit_of_measurement: min
+    mode: box
+
+interval:
+  # Starts the snoozed ring again. A snooze older than the 15 minute ring limit
+  # (the device was off) is dropped instead of ringing late.
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(snooze_until) == 0) return;
+          auto now = id(homeassistant_time).now();
+          if (!now.is_valid() || now.timestamp < id(snooze_until)) return;
+          bool stale = now.timestamp - id(snooze_until) > 15 * 60;
+          id(snooze_until) = 0;
+          if (stale) {
+            ESP_LOGW("snooze", "Snooze expired while the device was off");
+            return;
+          }
+          id(timer_ringing).turn_on();
+  # micro_wake_word stops for good after an inference or allocation error, and
+  # only on_client_connected starts it. Restart it so the device is not left deaf.
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            and:
+              - voice_assistant.connected:
+              - lambda: return !id(init_in_progress);
+              - not:
+                  micro_wake_word.is_running:
+          then:
+            - logger.log:
+                level: WARN
+                format: "Wake word detection stopped, restarting it"
+            - micro_wake_word.start:
 
 button:
+  # "Stop" is not listened for during a snooze, so a false "Stop" cannot cancel
+  # a wake-up. Cancel a snooze from Home Assistant instead.
+  - platform: template
+    id: snooze_cancel
+    name: "Cancel snooze"
+    icon: mdi:alarm-off
+    on_press:
+      - lambda: id(snooze_until) = 0;
+
   - platform: factory_reset
     id: factory_reset_button
     name: "Factory Reset"
