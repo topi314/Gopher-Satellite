@@ -497,7 +497,9 @@ light:
     channel_colors: GRB
     pin: GPIO1
     num_leds: 1
-    rmt_symbols: 192
+    # The ESP32-S3 has 192 TX symbols in total (4 channels x 48). Taking all of
+    # them leaves none for led_esp_onboard, whose channel creation then fails.
+    rmt_symbols: 48
     # Explicit timings, as on the Voice PE. The ws2812 preset sends no reset, and
     # newer LEDs drop a frame that follows the last one within 280 us.
     bit0_high: 300ns
