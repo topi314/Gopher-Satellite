@@ -1,0 +1,14 @@
+packages:
+  gopher-matrix: !include
+    file: common/gopher-matrix-base.yaml
+
+esphome:
+  name: gopher-matrix
+  friendly_name: Gopher Matrix
+  name_add_mac_suffix: false
+
+wifi:
+  ap:
+    ssid: "Gopher Matrix"
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
