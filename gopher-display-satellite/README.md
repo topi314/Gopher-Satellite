@@ -1,6 +1,6 @@
-# Gopher Satellite with display
+# Gopher Display Satellite
 
-[Gopher Satellite](../gopher-satellite/README.md) with an OLED display and a
+Gopher Display Satellite is the [Gopher Satellite](../gopher-satellite/README.md) with an OLED display and a
 rotary encoder: it shows the voice assistant state, timers and what Music
 Assistant is playing, and the knob controls the volume and the music.
 
@@ -31,9 +31,9 @@ repository:
 packages:
   gopher-satellite:
     url: https://github.com/topi314/Gopher-Satellite
-    ref: main
+    ref: master
     files:
-      - path: gopher-display/gopher-display-base.yaml
+      - path: gopher-display-satellite/gopher-display-base.yaml
         vars:
           # Music Assistant media player entity of this device
           media_player_entity_id: "media_player.gopher_satellite_media_player_2"

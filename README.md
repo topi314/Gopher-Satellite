@@ -10,11 +10,11 @@ by [formatBCE](https://github.com/formatBCE), adapted to the hardware I have.
 | Device | Hardware | Folder |
 | --- | --- | --- |
 | Gopher Satellite | Seeed ReSpeaker Lite with an ESP32-S3 | [gopher-satellite/](gopher-satellite/README.md) |
-| Gopher Satellite with display | Same, plus an SH1106 128×64 OLED and a rotary encoder | [gopher-display/](gopher-display/README.md) |
-| Gopher Matrix | Waveshare ESP32-S3-RGB-Matrix with two 64×64 LED panels | [gopher-matrix/](gopher-matrix/README.md) |
+| Gopher Display Satellite | Same, plus an SH1106 128×64 OLED and a rotary encoder | [gopher-display-satellite/](gopher-display-satellite/README.md) |
+| Gopher Matrix Satellite | Waveshare ESP32-S3-RGB-Matrix with two 64×64 LED panels | [gopher-matrix-satellite/](gopher-matrix-satellite/README.md) |
 
 The ReSpeaker devices use the ReSpeaker Lite's XMOS XU316 chip for noise and
-echo cancellation. Gopher Matrix has no such chip and cancels the echo on the
+echo cancellation. Gopher Matrix Satellite has no such chip and cancels the echo on the
 ESP32-S3 instead.
 
 ## Features
@@ -49,7 +49,7 @@ This firmware is almost entirely built on the work of others:
 - [microWakeWord](https://github.com/OHF-Voice/micro-wake-word) for the wake word models
 - Seeed, for the ReSpeaker Lite and their help debugging its software
 - [n-IA-hane/esphome-audio-stack](https://github.com/n-IA-hane/esphome-audio-stack)
-  for the echo cancellation on Gopher Matrix, and
+  for the echo cancellation on Gopher Matrix Satellite, and
   [chickymonkey/waveshare-rgb-matrix-driver-esp32-s3](https://github.com/chickymonkey/waveshare-rgb-matrix-driver-esp32-s3)
   for its setup on that board
 

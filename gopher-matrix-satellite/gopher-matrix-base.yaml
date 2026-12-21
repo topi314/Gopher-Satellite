@@ -1,4 +1,4 @@
-# Gopher Matrix: Gopher Satellite firmware for the Waveshare ESP32-S3-RGB-Matrix.
+# Gopher Matrix Satellite: Gopher Satellite firmware for the Waveshare ESP32-S3-RGB-Matrix.
 # https://docs.waveshare.com/ESP32-S3-RGB-Matrix
 #
 # Base for the matrix board, included by gopher-matrix-dashboard.yaml (or

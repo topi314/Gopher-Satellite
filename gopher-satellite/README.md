@@ -79,7 +79,7 @@ repository:
 packages:
   gopher-satellite:
     url: https://github.com/topi314/Gopher-Satellite
-    ref: main
+    ref: master
     files: [gopher-satellite/gopher-base.yaml]
     refresh: 1d
 

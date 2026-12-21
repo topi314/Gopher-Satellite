@@ -1,6 +1,6 @@
-# Gopher Matrix
+# Gopher Matrix Satellite
 
-Gopher Matrix is a Gopher Satellite built on the
+Gopher Matrix Satellite is a Gopher Satellite built on the
 [Waveshare ESP32-S3-RGB-Matrix](https://docs.waveshare.com/ESP32-S3-RGB-Matrix)
 board. It is a Home Assistant Assist voice satellite that will later drive two
 64×64 HUB75 LED panels as a 128×64 display. The display is not part of the
@@ -120,8 +120,8 @@ repository:
 packages:
   gopher-matrix:
     url: https://github.com/topi314/Gopher-Satellite
-    ref: main
-    files: [gopher-matrix/gopher-matrix-base.yaml]
+    ref: master
+    files: [gopher-matrix-satellite/gopher-matrix-base.yaml]
     refresh: 1d
 
 esphome:
