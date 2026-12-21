@@ -1,0 +1,3 @@
+# SolidCraft design files and their lock files
+*.sc
+.~*.sc.lock

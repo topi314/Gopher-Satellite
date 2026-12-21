@@ -1,30 +1,58 @@
 # Gopher Satellite
 
-Gopher Satellite is a DIY device that works as a satellite for Home Assistant Assist.
+Gopher Satellite is ESPHome firmware for DIY voice satellites for
+[Home Assistant Assist](https://www.home-assistant.io/voice_control/). It is
+based on [Koala Satellite](https://github.com/formatBCE/Respeaker-ESPHome-integration/blob/main/readme/koala/README.md)
+by [formatBCE](https://github.com/formatBCE), adapted to the hardware I have.
 
-## It is based on [Koala Satellite](https://github.com/formatBCE/Respeaker-ESPHome-integration/blob/main/readme/koala/README.md) from [formatBCE](https://github.com/formatBCE) check it out and buy him a coffee :coffee:!
+## Devices
 
-#### Main characteristics:
+| Device | Hardware | Folder |
+| --- | --- | --- |
+| Gopher Satellite | Seeed ReSpeaker Lite with an ESP32-S3 | [gopher-satellite/](gopher-satellite/README.md) |
+| Gopher Satellite with display | Same, plus an SH1106 128×64 OLED and a rotary encoder | [gopher-display/](gopher-display/README.md) |
+| Gopher Matrix | Waveshare ESP32-S3-RGB-Matrix with two 64×64 LED panels | [gopher-matrix/](gopher-matrix/README.md) |
 
-- two far-field microphones, coupled with XMOS chip XU-316 for noise cancelation and voice recognition;
-- 16bit 48kHz audio output;
-- 5W speaker to use for speech responses, announcements, chimes or music;
-- hardware mute button;
-- rotary encoder for volume change and other adjustments;
-- RGB LED for status displaying or mood lighting;
-- 3.5mm line-out jack to connect external speaker.
+The ReSpeaker devices use the ReSpeaker Lite's XMOS XU316 chip for noise and
+echo cancellation. Gopher Matrix has no such chip and cancels the echo on the
+ESP32-S3 instead.
 
-#### Appreciation
+## Features
 
-I'd like to thank to formatBCE, Nabu Casa team and Home Assistant project - this project firmware is almost completely based on their work, and created for Home Assistant exclusively.
-My dedicated appreciation goes to the [Voice PE](https://github.com/esphome/home-assistant-voice-pe) team, that made all of this possible.
-Also, i'm thankful for continuous support from Seeed developers. We spent days debugging Respeaker Lite software. Now it works great!
+All devices have:
 
-#### How is it different from [Koala Satellite](https://github.com/formatBCE/Respeaker-ESPHome-integration/blob/main/readme/koala/README.md)?
+- Wake words: Okay Nabu, Hey Jarvis and Hey Mycroft, plus "stop" to end a
+  timer or an announcement, and "snooze"
+- Voice timers, shown in Home Assistant's timer list entity for the device
+- A media player with announcements and Sendspin support
+- Speaker and microphone mute switches
+- Wake word sensitivity setting
 
-TLDR: I got some slightly different hardware.
+Each device's README lists what it adds, its hardware and how to install it.
 
-//TODO: state different hardware
+## Installation
 
+Each device folder has a README with a ready-to-paste ESPHome config that
+pulls the firmware from this repository, and a `*-dashboard.yaml` with a local
+include for building from a copy of it.
 
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/formatbce)
+## Credits
+
+This firmware is almost entirely built on the work of others:
+
+- [formatBCE](https://github.com/formatBCE): [Koala Satellite](https://github.com/formatBCE/Respeaker-ESPHome-integration/blob/main/readme/koala/README.md)
+  and [Respeaker-ESPHome-integration](https://github.com/formatBCE/Respeaker-ESPHome-integration),
+  which provides the ReSpeaker Lite component, the sounds and the snooze wake word
+- [Nabu Casa](https://www.nabucasa.com/) and the [Voice PE](https://github.com/esphome/home-assistant-voice-pe)
+  team, whose firmware this all started from
+- [Home Assistant](https://www.home-assistant.io/) and [ESPHome](https://esphome.io/)
+- [microWakeWord](https://github.com/OHF-Voice/micro-wake-word) for the wake word models
+- Seeed, for the ReSpeaker Lite and their help debugging its software
+- [n-IA-hane/esphome-audio-stack](https://github.com/n-IA-hane/esphome-audio-stack)
+  for the echo cancellation on Gopher Matrix, and
+  [chickymonkey/waveshare-rgb-matrix-driver-esp32-s3](https://github.com/chickymonkey/waveshare-rgb-matrix-driver-esp32-s3)
+  for its setup on that board
+
+## License
+
+See [LICENSE.md](LICENSE.md).

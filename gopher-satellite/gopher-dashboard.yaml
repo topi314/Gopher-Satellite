@@ -1,6 +1,6 @@
 packages:
   gopher-satellite: !include
-    file: common/gopher-base.yaml
+    file: gopher-base.yaml
 
 esphome:
   name: gopher-satellite

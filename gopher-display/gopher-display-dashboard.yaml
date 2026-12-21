@@ -1,6 +1,6 @@
 packages:
   gopher-satellite: !include
-    file: common/gopher-display-base.yaml
+    file: gopher-display-base.yaml
     vars:
       # music assistant media player entity id of this device
       media_player_entity_id: "media_player.gopher_satellite_1_media_player_2"

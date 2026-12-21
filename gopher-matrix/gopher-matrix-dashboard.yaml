@@ -1,6 +1,6 @@
 packages:
   gopher-matrix: !include
-    file: common/gopher-matrix-base.yaml
+    file: gopher-matrix-base.yaml
 
 esphome:
   name: gopher-matrix
