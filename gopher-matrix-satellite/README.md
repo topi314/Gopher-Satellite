@@ -3,7 +3,7 @@
 Gopher Matrix Satellite is a Gopher Satellite built on the
 [Waveshare ESP32-S3-RGB-Matrix](https://docs.waveshare.com/ESP32-S3-RGB-Matrix)
 board. It is a Home Assistant Assist voice satellite that drives two 64×64
-HUB75 LED panels as a 128×64 display.
+HUB75 LED panels as a 128×64 display, in a 3D-printed [wall frame](#frame).
 
 ## Hardware
 
@@ -33,10 +33,10 @@ Outside size about 320 × 211 × 38 mm (W × H × D).
 
 | File | Part | Size (mm) | Notes |
 | --- | --- | --- | --- |
-| `ring-left.stl` | Left panel ring | 159.4 × 159.4 × 24 | Join holes and cable notch only on the inner (right) side |
-| `ring-right.stl` | Right panel ring | 159.4 × 159.4 × 24 | Mirror of the left ring |
-| `rail-left-speaker-pir.stl` | Left rail | 159.4 × 51 × 38 | Speaker grille and PIR window |
-| `rail-right-board.stl` | Right rail | 159.4 × 51 × 38 | Board standoffs, mic openings, power cord notch |
+| `ring-left.stl` | Left panel ring | 159.6 × 159.7 × 24 | Join holes and cable notch only on the inner (right) side |
+| `ring-right.stl` | Right panel ring | 159.6 × 159.7 × 24 | Mirror of the left ring |
+| `rail-left-speaker-pir.stl` | Left rail | 159.6 × 51 × 38 | Speaker grille and PIR window |
+| `rail-right-board.stl` | Right rail | 159.6 × 51 × 38 | Board standoffs, mic openings, power jack cradle |
 | `gopher-matrix-frame.step` | All four parts | | For editing in other CAD tools |
 
 Each part fits a 300 × 300 mm bed.
@@ -47,6 +47,18 @@ rail bolts to the bottom of its ring. The frame hangs on the keyholes at the
 top corners of the rings. The HUB75 ribbon between the panels runs through the
 notch at the seam, and the panel power leads drop into the rails through the
 bottom notches.
+
+The panels have four small locating pins on the back, about 3 mm in diameter and
+3 mm tall. They go into the 5 mm holes in the rings. Each ring has eight, so the
+panel fits whichever way up it is; four stay empty.
+
+The board goes in with its two screw holes at the top and its microphones facing
+the front. Its speaker and GPIO plugs come out at the top, through the opening in
+the rail. Plug them in and lead the wires to the back before bolting on the ring.
+
+The power jack adapter slides into its cradle in the right rail from behind, with
+the round end down through the slot in the floor. Hold it with two cable ties
+through the slots in the cradle.
 
 ### Bill of materials
 
@@ -59,7 +71,7 @@ bottom notches.
 | 1 | `rail-left-speaker-pir.stl` | Translucent blue PETG |
 | 1 | `rail-right-board.stl` | Translucent blue PETG |
 
-All four parts together are about 263 cm³ solid; expect roughly 200–250 g of
+All four parts together are about 268 cm³ solid; expect roughly 200–250 g of
 filament with normal walls and infill.
 
 **Electronics**
@@ -70,6 +82,7 @@ filament with normal walls and infill.
 | 2 | Waveshare RGB-Matrix-P2.5-64x64 | Each comes with a HUB75 ribbon and a power lead |
 | 1 | HC-SR501 PIR motion sensor | Wiring below |
 | 3 | Female-to-female jumper wires | For the PIR |
+| 1 | Barrel jack to screw terminal adapter | 13.9 × 12.9 × 30 mm with a 10 mm round end. Many are rated for only 5 A: for more, wire the panels to the supply directly |
 | 1 | 5 V power supply, 10 A (50 W) | Two panels draw up to 20 W each, plus the board |
 | 1 | CR1220 or CR2032 coin cell with an SH1.0 2-pin lead | Optional, for the clock |
 
@@ -82,7 +95,7 @@ filament with normal walls and infill.
 | 6 | M3 × 10 mm bolt | Rail to rail (2) and rail to ring (2 per side) |
 | 8 | M3 nut | For the 8 bolts above |
 | 16 | M3 washer | Both sides of the 8 bolts |
-| 2 | M3 × 6 mm screw | Board onto the standoffs (2.6 mm pilot holes; the screw cuts its own thread) |
+| 2 | M3 × 8 mm screw | Board onto the standoffs (2.6 mm pilot holes; the screw cuts its own thread) |
 | 2 | M2 × 6 mm self-tapping screw | PIR onto its bosses (1.8 mm pilot holes) |
 | 2–4 | Wall screw, head ≤ 8.5 mm, shank ≤ 4 mm, with wall plugs | Keyholes |
 
@@ -92,7 +105,7 @@ filament with normal walls and infill.
   grille but no speaker holder.
 - A few small cable ties for the ribbon and power leads.
 
-**Not yet checked:** nothing has been printed or test-fitted. The board's hole
+**Not yet checked:** the current version has not been test-fitted. The panel pin
 positions, mic positions, speaker size and PIR boss spacing were estimated from
 photos, and the panel thickness is assumed to be 14 mm, so print one ring and
 one rail first and test-fit them. Check overhangs in the slicer; some may need
@@ -151,6 +164,10 @@ If ESPHome says the base file does not exist in the repository, its cached copy
 is old: set `refresh: always` once, or use Clean Build Files.
 
 ## Display
+
+![24 screens of the display, from the clock to the screensavers](preview-display.png)
+
+The pictures are rendered from the firmware with sample data.
 
 The display shows the first of these that applies:
 
