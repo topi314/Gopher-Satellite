@@ -2,9 +2,8 @@
 # https://docs.waveshare.com/ESP32-S3-RGB-Matrix
 #
 # Base for the matrix board, included by gopher-matrix-dashboard.yaml (or
-# pulled from GitHub as a remote package). No display, no buttons, no LEDs
-# yet. The HUB75 matrix comes later; its pins (GPIO 2-9, 15, 16, 18, 40-42) are
-# left free.
+# pulled from GitHub as a remote package). No buttons, no LEDs. The two HUB75
+# panels show the clock, timers, the voice assistant and messages.
 #
 # Hardware, from Waveshare's BSP (example/idf_v5.5.2/components/bsp/.../config.h):
 #   ES8311 speaker codec and ES7210 microphone ADC on one I2S bus:
@@ -12,6 +11,7 @@
 #   Speaker amplifier enable: GPIO11 (active high)
 #   I2C: SDA GPIO47, SCL GPIO48 (ES8311, ES7210, SHTC3, QMI8658, PCF85063)
 #   The ES8311 output is wired back into ES7210 MIC3 as echo reference.
+#   HUB75 panels: GPIO 2-9, 15, 16, 18, 40-42 (see display below)
 #   GPIO header: GND, 3V3, IO46 (PIR motion sensor), IO45 (free)
 #
 # Echo cancellation: there is no XMOS chip as on the ReSpeaker. The ES7210 runs
@@ -40,6 +40,45 @@ substitutions:
   voice_assist_error_phase_id: "11"
   # Change this to true in case you have a hidden SSID at home.
   hidden_ssid: "false"
+  # Home Assistant entities that the display shows. Set them to yours; widgets
+  # without data are skipped.
+  weather_entity: weather.forecast_home
+  # The Music Assistant player of this device.
+  music_player_entity: media_player.gopher_matrix
+  spotify_entity: media_player.spotify
+  room_temperature_entity: sensor.living_room_temperature
+  room_humidity_entity: sensor.living_room_humidity
+  room_co2_entity: sensor.living_room_co2
+  # Calendar with events to be reminded of, "" for none.
+  calendar_entity: ""
+  # Calendar with the dinner of the day (e.g. from Mealie), "" for none.
+  dinner_calendar_entity: ""
+  # Calendars to count the days to the next event of, separated by commas, ""
+  # for none.
+  countdown_calendar_entities: ""
+  # Up to three 3D printers of the Moonraker integration: the start of their
+  # entity ids, up to "_current_print_state".
+  printer_1_name: Printer 1
+  printer_1_entities: sensor.printer_1
+  printer_2_name: Printer 2
+  printer_2_entities: sensor.printer_2
+  printer_3_name: Printer 3
+  printer_3_entities: sensor.printer_3
+  # Month and day (e.g. "07-21") on which the gopher celebrates, "" for none.
+  birthday: ""
+  # A washer of the LG ThinQ integration: status, end time and total minutes.
+  washer_status_entity: sensor.washer_current_status
+  washer_end_entity: sensor.washer_remaining_time
+  washer_total_entity: sensor.washer_total_time
+  vacuum_name: Roomba
+  vacuum_entity: vacuum.roomba
+  # Timer lists of up to two other voice assistants.
+  other_timers_1_entity: timer_list.satellite_1_timers
+  other_timers_2_entity: timer_list.satellite_2_timers
+  # For album covers that Home Assistant serves.
+  home_assistant_url: http://homeassistant.local:8123
+  # Quiet sound of messages and warnings.
+  chime_sound_file: https://raw.githubusercontent.com/topi314/Gopher-Satellite/master/gopher-matrix-satellite/sounds/soft-chime.flac
   # Release of Respeaker-ESPHome-integration that the built-in sounds and the
   # snooze wake word come from. No code of it is used on this board.
   sounds_ref: 2026.12.6
@@ -136,10 +175,58 @@ api:
     - action: stop_va
       then:
         - voice_assistant.stop
+    # Shows a message on the panels, for example from an automation. "color" is
+    # a hex color like "#ff8800", "duration" is in seconds.
+    - action: show_message
+      variables:
+        title: string
+        message: string
+        color: string
+        duration: int
+        chime: bool
+      then:
+        - lambda: |-
+            const std::string hex(color.c_str(), color.size());
+            id(show_message).execute(
+                std::string(title.c_str(), title.size()), std::string(message.c_str(), message.size()),
+                hex.size() == 7 && hex[0] == '#' ? strtoul(hex.c_str() + 1, nullptr, 16) : 0xFFAA00, duration, chime);
+    - action: clear_message
+      then:
+        - lambda: id(message_duration) = 0;
 
 # Uncomment this, if you have problems with text-to-speech because of Home Assistant HTTPS internal URL
-# http_request:
-#   verify_ssl: false
+# For the album cover.
+http_request:
+  verify_ssl: false
+  timeout: 5s
+
+image:
+  - platform: online_image
+    id: album_art
+    url: ${home_assistant_url}
+    format: AUTO
+    type: RGB565
+    resize: 64x64
+    update_interval: never
+    on_download_finished:
+      - lambda: id(art_ok) = true;
+    on_error:
+      - lambda: id(art_ok) = false;
+
+  # The slicer's picture of what a printer prints. Home Assistant calls every
+  # one a JPEG, but they are PNGs.
+  - platform: online_image
+    id: print_thumbnail
+    url: ${home_assistant_url}
+    format: PNG
+    type: RGB565
+    transparency: chroma_key
+    resize: 64x64
+    update_interval: never
+    on_download_finished:
+      - lambda: id(thumbnail_ok) = true;
+    on_error:
+      - lambda: id(thumbnail_ok) = false;
 
 ota:
   - platform: esphome
@@ -173,6 +260,143 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
+  # What the panels show: the recognized command, the reply, the name of the
+  # ringing timer, and the message sent from Home Assistant.
+  - id: heard_text
+    type: std::string
+  - id: reply_text
+    type: std::string
+  - id: ringing_timer_name
+    type: std::string
+  - id: message_title
+    type: std::string
+  - id: message_text
+    type: std::string
+  - id: message_color
+    type: uint32_t
+    initial_value: "0"
+  - id: message_start
+    type: uint32_t
+    initial_value: "0"
+  # In milliseconds, 0 = no message.
+  - id: message_duration
+    type: uint32_t
+    initial_value: "0"
+  # Today's forecast in degrees.
+  - id: forecast_high
+    type: float
+    initial_value: NAN
+  - id: forecast_low
+    type: float
+    initial_value: NAN
+  # Events of the next 24 hours from the calendar, one per line:
+  # start (epoch)|weekday (0 = Monday)|hour|title
+  - id: calendar_events
+    type: std::string
+  # The next event to be reminded of, 0 = none.
+  - id: event_start
+    type: time_t
+    initial_value: "0"
+  - id: event_title
+    type: std::string
+  # The event that the last reminder was for, and which one: 1 = 30 minutes
+  # before, 2 = 15 minutes before.
+  - id: reminded_start
+    type: time_t
+    initial_value: "0"
+  - id: reminded_stage
+    type: int
+    initial_value: "0"
+  # Time (millis) of the last CO2 chime, 0 = the air was fine since. The display
+  # shows a warning line as long as it is set.
+  - id: co2_warned_at
+    type: uint32_t
+    initial_value: "0"
+  # Rain or snow in the next hours: from and until (epoch, 0 = none), and mm.
+  - id: rain_start
+    type: time_t
+    initial_value: "0"
+  - id: rain_end
+    type: time_t
+    initial_value: "0"
+  - id: rain_amount
+    type: float
+    initial_value: "0"
+  - id: rain_is_snow
+    type: bool
+    initial_value: "false"
+  # Dinner, and the day of the month it is for.
+  - id: dinner_title
+    type: std::string
+  - id: dinner_day
+    type: int
+    initial_value: "0"
+  - id: countdown_title
+    type: std::string
+  - id: countdown_days
+    type: int
+    initial_value: "-1"
+  # Per printer: 0 = off, 1 = printing, 2 = paused, 3 = done, 4 = failed. And
+  # when it ended (epoch).
+  - id: printer_view
+    type: std::array<int, 3>
+    initial_value: "{0, 0, 0}"
+  - id: printer_ended
+    type: std::array<time_t, 3>
+    initial_value: "{0, 0, 0}"
+  # 0 = off, 1 = running, 2 = done, 3 = error
+  - id: washer_view
+    type: int
+    initial_value: "0"
+  # Minutes, -1 = unknown
+  - id: washer_left
+    type: int
+    initial_value: "-1"
+  # Timers of the other voice assistants: end (epoch), seconds left if paused
+  # (else -1), and total seconds. And their names, with the room.
+  - id: other_timers
+    type: std::vector<std::array<int64_t, 3>>
+  - id: other_timer_names
+    type: std::vector<std::string>
+  # The cover that was asked for last, and if there is one to show.
+  - id: art_url
+    type: std::string
+  - id: art_ok
+    type: bool
+    initial_value: "false"
+  # Per printer: for how many checks (5 seconds apart) Klipper has had an error,
+  # and whether it was fine at some time since the start.
+  - id: printer_trouble
+    type: std::array<int, 3>
+    initial_value: "{0, 0, 0}"
+  - id: printer_was_ready
+    type: std::array<bool, 3>
+    initial_value: "{false, false, false}"
+  # CO2 of the last hours, one value per 5 minutes, the newest last.
+  - id: co2_history
+    type: std::vector<uint16_t>
+  # Time (millis) of the last sign of somebody, and whether the motion sensor
+  # noticed anything since the start. If not, there may be none.
+  - id: somebody_at
+    type: uint32_t
+    initial_value: "0"
+  - id: motion_seen
+    type: bool
+    initial_value: "false"
+  # Printer and file of the print thumbnail that is loaded or loading.
+  - id: thumbnail_key
+    type: std::string
+  - id: thumbnail_printer
+    type: int
+    initial_value: "0"
+  - id: thumbnail_ok
+    type: bool
+    initial_value: "false"
+  # Time (millis) from which the walks of the gopher are counted, so that it
+  # comes at once when a costume is picked.
+  - id: gopher_from
+    type: uint32_t
+    initial_value: "0"
 
 # Time sync from Home Assistant
 time:
@@ -220,9 +444,168 @@ switch:
     turn_off_action:
       - if:
           condition:
-            lambda: return id(speaker_playing);
+            lambda: return id(speaker_playing) && (!id(night_mode).state || id(timer_ringing).state);
           then:
             - output.turn_on: speaker_amp
+  # Night mode: panels dark and speaker silent. Only a ringing timer still
+  # lights the panels and makes a sound. Wake words keep working, so night mode
+  # can be turned off by voice.
+  - platform: template
+    id: night_mode
+    name: "Night mode"
+    icon: mdi:weather-night
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - if:
+          condition:
+            switch.is_off: timer_ringing
+          then:
+            - output.turn_off: speaker_amp
+    turn_off_action:
+      - if:
+          condition:
+            and:
+              - lambda: return id(speaker_playing);
+              - switch.is_off: speaker_mute_switch
+          then:
+            - output.turn_on: speaker_amp
+  # Turns the panels off without silencing the speaker.
+  - platform: template
+    id: display_enabled
+    name: "Display"
+    icon: mdi:led-strip-variant
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_weather
+    name: "Show weather"
+    icon: mdi:weather-partly-cloudy
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_room
+    name: "Show room air"
+    icon: mdi:molecule-co2
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_music
+    name: "Show music"
+    icon: mdi:music
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_events
+    name: "Show next event"
+    icon: mdi:calendar
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_printers
+    name: "Show 3D printers"
+    icon: mdi:printer-3d
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_washer
+    name: "Show washer"
+    icon: mdi:washing-machine
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_vacuum
+    name: "Show vacuum"
+    icon: mdi:robot-vacuum
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_rain
+    name: "Show rain"
+    icon: mdi:weather-rainy
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_dinner
+    name: "Show dinner"
+    icon: mdi:silverware-fork-knife
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_countdown
+    name: "Show countdown"
+    icon: mdi:calendar-clock
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_album_art
+    name: "Show album cover"
+    icon: mdi:album
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_visualizer
+    name: "Show music visualizer"
+    icon: mdi:equalizer
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  # Shows the screensaver until it is turned off again.
+  - platform: template
+    id: screensaver
+    name: "Screensaver"
+    icon: mdi:monitor-shimmer
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+  - platform: template
+    id: show_thumbnail
+    name: "Show print thumbnail"
+    icon: mdi:printer-3d-nozzle
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: show_gopher
+    name: "Show walking gopher"
+    icon: mdi:rodent
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  # Warns when the CO2 in the room is over "CO2 limit", at most every 30 minutes.
+  - platform: template
+    id: co2_warning
+    name: "CO2 warning"
+    icon: mdi:molecule-co2
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  # Reminds 30 and 15 minutes before events of the calendar whose title contains
+  # one of the "Reminder keywords", and before Saturday events.
+  - platform: template
+    id: event_reminders
+    name: "Event reminders"
+    icon: mdi:calendar-alert
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: saturday_reminders
+    name: "Saturday event reminders"
+    icon: mdi:calendar-weekend
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
   # Mic mute. There is no hardware mute on this board: muting stops the wake
   # word and the voice assistant.
   - platform: template
@@ -268,6 +651,12 @@ switch:
     restore_mode: ALWAYS_OFF
     on_turn_off:
       - script.stop: ring_timeout
+      - lambda: id(ringing_timer_name).clear();
+      - if:
+          condition:
+            switch.is_on: night_mode
+          then:
+            - output.turn_off: speaker_amp
       # Disable stop and snooze wake words
       - micro_wake_word.disable_model: stop
       - micro_wake_word.disable_model: snooze
@@ -290,6 +679,14 @@ switch:
           decibel_reduction: 0
           duration: 1.0s
     on_turn_on:
+      # The amplifier may be off for night mode while something already plays.
+      - if:
+          condition:
+            and:
+              - lambda: return id(speaker_playing);
+              - switch.is_off: speaker_mute_switch
+          then:
+            - output.turn_on: speaker_amp
       # Any wake word stops the ring without verification: use the normal cutoffs
       - script.execute:
           id: apply_wake_word_sensitivity
@@ -363,8 +760,531 @@ sensor:
       name: "Humidity"
       filters:
         - offset: 0.0
+  # The least internal memory that was ever free since the start.
+  - platform: debug
+    min_free:
+      name: "Lowest free memory"
+      entity_category: diagnostic
+      filters:
+        - throttle: 60s
+  # Shown on the display.
+  - platform: homeassistant
+    id: weather_temperature
+    entity_id: ${weather_entity}
+    attribute: temperature
+    internal: true
+  - platform: homeassistant
+    id: room_temperature
+    entity_id: ${room_temperature_entity}
+    internal: true
+  - platform: homeassistant
+    id: room_humidity
+    entity_id: ${room_humidity_entity}
+    internal: true
+  - platform: homeassistant
+    id: room_co2
+    entity_id: ${room_co2_entity}
+    internal: true
+  - platform: homeassistant
+    id: printer_1_progress
+    entity_id: ${printer_1_entities}_progress
+    internal: true
+  - platform: homeassistant
+    id: printer_1_left
+    entity_id: ${printer_1_entities}_slicer_print_time_left_estimate
+    internal: true
+  - platform: homeassistant
+    id: printer_1_left_guess
+    entity_id: ${printer_1_entities}_print_time_left
+    internal: true
+  - platform: homeassistant
+    id: printer_2_progress
+    entity_id: ${printer_2_entities}_progress
+    internal: true
+  - platform: homeassistant
+    id: printer_2_left
+    entity_id: ${printer_2_entities}_slicer_print_time_left_estimate
+    internal: true
+  - platform: homeassistant
+    id: printer_2_left_guess
+    entity_id: ${printer_2_entities}_print_time_left
+    internal: true
+  - platform: homeassistant
+    id: printer_3_progress
+    entity_id: ${printer_3_entities}_progress
+    internal: true
+  - platform: homeassistant
+    id: printer_3_left
+    entity_id: ${printer_3_entities}_slicer_print_time_left_estimate
+    internal: true
+  - platform: homeassistant
+    id: printer_3_left_guess
+    entity_id: ${printer_3_entities}_print_time_left
+    internal: true
+  - platform: homeassistant
+    id: washer_total
+    entity_id: ${washer_total_entity}
+    internal: true
+  - platform: homeassistant
+    id: player_duration
+    entity_id: ${music_player_entity}
+    attribute: media_duration
+    internal: true
+  - platform: homeassistant
+    id: player_position
+    entity_id: ${music_player_entity}
+    attribute: media_position
+    internal: true
+  - platform: homeassistant
+    id: spotify_duration
+    entity_id: ${spotify_entity}
+    attribute: media_duration
+    internal: true
+  - platform: homeassistant
+    id: spotify_position
+    entity_id: ${spotify_entity}
+    attribute: media_position
+    internal: true
+
+text_sensor:
+  # Number of running timers of the other voice assistants.
+  - platform: homeassistant
+    id: other_timers_1
+    entity_id: ${other_timers_1_entity}
+    internal: true
+    on_value:
+      - script.execute: update_other_timers
+  - platform: homeassistant
+    id: other_timers_2
+    entity_id: ${other_timers_2_entity}
+    internal: true
+    on_value:
+      - script.execute: update_other_timers
+  # Shown on the display.
+  - platform: homeassistant
+    id: weather_condition
+    entity_id: ${weather_entity}
+    internal: true
+  - platform: homeassistant
+    id: printer_1_state
+    entity_id: ${printer_1_entities}_current_print_state
+    internal: true
+  - platform: homeassistant
+    id: printer_1_klipper
+    entity_id: ${printer_1_entities}_printer_state
+    internal: true
+  - platform: homeassistant
+    id: printer_1_problem
+    entity_id: ${printer_1_entities}_printer_message
+    internal: true
+  - platform: homeassistant
+    id: printer_1_file
+    entity_id: ${printer_1_entities}_filename
+    internal: true
+  - platform: homeassistant
+    id: printer_2_state
+    entity_id: ${printer_2_entities}_current_print_state
+    internal: true
+  - platform: homeassistant
+    id: printer_2_klipper
+    entity_id: ${printer_2_entities}_printer_state
+    internal: true
+  - platform: homeassistant
+    id: printer_2_problem
+    entity_id: ${printer_2_entities}_printer_message
+    internal: true
+  - platform: homeassistant
+    id: printer_2_file
+    entity_id: ${printer_2_entities}_filename
+    internal: true
+  - platform: homeassistant
+    id: printer_3_state
+    entity_id: ${printer_3_entities}_current_print_state
+    internal: true
+  - platform: homeassistant
+    id: printer_3_klipper
+    entity_id: ${printer_3_entities}_printer_state
+    internal: true
+  - platform: homeassistant
+    id: printer_3_problem
+    entity_id: ${printer_3_entities}_printer_message
+    internal: true
+  - platform: homeassistant
+    id: printer_3_file
+    entity_id: ${printer_3_entities}_filename
+    internal: true
+  - platform: homeassistant
+    id: printer_1_picture
+    entity_id: ${printer_1_entities.replace("sensor.", "camera.")}_thumbnail
+    attribute: entity_picture
+    internal: true
+  - platform: homeassistant
+    id: printer_2_picture
+    entity_id: ${printer_2_entities.replace("sensor.", "camera.")}_thumbnail
+    attribute: entity_picture
+    internal: true
+  - platform: homeassistant
+    id: printer_3_picture
+    entity_id: ${printer_3_entities.replace("sensor.", "camera.")}_thumbnail
+    attribute: entity_picture
+    internal: true
+  - platform: homeassistant
+    id: washer_status
+    entity_id: ${washer_status_entity}
+    internal: true
+  - platform: homeassistant
+    id: washer_end
+    entity_id: ${washer_end_entity}
+    internal: true
+  - platform: homeassistant
+    id: vacuum_state
+    entity_id: ${vacuum_entity}
+    internal: true
+  - platform: homeassistant
+    id: vacuum_bin_full
+    entity_id: ${vacuum_entity}
+    attribute: bin_full
+    internal: true
+  - platform: homeassistant
+    id: player_picture
+    entity_id: ${music_player_entity}
+    attribute: entity_picture
+    internal: true
+  - platform: homeassistant
+    id: spotify_picture
+    entity_id: ${spotify_entity}
+    attribute: entity_picture
+    internal: true
+  - platform: homeassistant
+    id: player_state
+    entity_id: ${music_player_entity}
+    internal: true
+  - platform: homeassistant
+    id: player_title
+    entity_id: ${music_player_entity}
+    attribute: media_title
+    internal: true
+  - platform: homeassistant
+    id: player_artist
+    entity_id: ${music_player_entity}
+    attribute: media_artist
+    internal: true
+  - platform: homeassistant
+    id: player_updated
+    entity_id: ${music_player_entity}
+    attribute: media_position_updated_at
+    internal: true
+  - platform: homeassistant
+    id: spotify_state
+    entity_id: ${spotify_entity}
+    internal: true
+  - platform: homeassistant
+    id: spotify_title
+    entity_id: ${spotify_entity}
+    attribute: media_title
+    internal: true
+  - platform: homeassistant
+    id: spotify_artist
+    entity_id: ${spotify_entity}
+    attribute: media_artist
+    internal: true
+  - platform: homeassistant
+    id: spotify_updated
+    entity_id: ${spotify_entity}
+    attribute: media_position_updated_at
+    internal: true
 
 script:
+  # Shows a message on the panels for "duration" seconds. "color" is 0xRRGGBB.
+  - id: show_message
+    parameters:
+      title: string
+      message: string
+      color: int
+      duration: int
+      chime: bool
+    then:
+      - lambda: |-
+          id(message_title) = title;
+          id(message_text) = message;
+          id(message_color) = color;
+          id(message_start) = millis();
+          id(message_duration) = (uint32_t) std::max<int>(1, std::min<int>(duration, 3600)) * 1000;
+      - if:
+          condition:
+            and:
+              - lambda: return chime;
+              - switch.is_off: night_mode
+          then:
+            - script.execute:
+                id: play_sound
+                priority: false
+                sound_file: "chime_sound"
+
+  # Asks Home Assistant for the events of the next 24 hours. It takes actions
+  # only some time after it connected, so both scripts wait first.
+  - id: update_events
+    mode: restart
+    then:
+      - delay: 10s
+      - if:
+          condition:
+            lambda: return !std::string("${calendar_entity}").empty();
+          then:
+            - homeassistant.action:
+                action: calendar.get_events
+                data:
+                  entity_id: "${calendar_entity}"
+                  duration: "24:00:00"
+                capture_response: true
+                response_template: >-
+                  {% set ns = namespace(lines=[]) %}
+                  {% for event in response['${calendar_entity}']['events'][:30] %}
+                  {% set start = as_local(as_datetime(as_timestamp(event.start))) %}
+                  {% set ns.lines = ns.lines + [[start.timestamp() | int, start.weekday(), start.hour, event.summary] | join('|')] %}
+                  {% endfor %}
+                  {{ ns.lines | join('\n') }}
+                on_success:
+                  - lambda: |-
+                      id(calendar_events) = std::string(response["response"] | "");
+                      ESP_LOGD("matrix", "Events: %s", id(calendar_events).c_str());
+                on_error:
+                  - logger.log:
+                      level: WARN
+                      format: "No calendar events: %s"
+                      args: ["error.c_str()"]
+
+  # Asks Home Assistant for the dinner of today.
+  - id: update_dinner
+    mode: restart
+    then:
+      - delay: 11s
+      - if:
+          condition:
+            lambda: return !std::string("${dinner_calendar_entity}").empty();
+          then:
+            - homeassistant.action:
+                action: calendar.get_events
+                data:
+                  entity_id: "${dinner_calendar_entity}"
+                  duration: "24:00:00"
+                capture_response: true
+                response_template: >-
+                  {% set ns = namespace(names=[]) %}
+                  {% for event in response['${dinner_calendar_entity}']['events'] %}
+                  {% if event.start[:10] == now().date() | string %}{% set ns.names = ns.names + [event.summary] %}{% endif %}
+                  {% endfor %}
+                  {{ ns.names | join(', ') }}
+                on_success:
+                  - lambda: |-
+                      id(dinner_title) = std::string(response["response"] | "");
+                      id(dinner_day) = id(homeassistant_time).now().day_of_month;
+                on_error:
+                  - logger.log:
+                      level: WARN
+                      format: "No dinner: %s"
+                      args: ["error.c_str()"]
+
+  # Asks Home Assistant for the next event of the next 60 days to count down to.
+  - id: update_countdown
+    mode: restart
+    then:
+      - delay: 12s
+      - if:
+          condition:
+            lambda: return !std::string("${countdown_calendar_entities}").empty();
+          then:
+            - homeassistant.action:
+                action: calendar.get_events
+                data:
+                  entity_id: "${countdown_calendar_entities}"
+                  duration: "1440:00:00"
+                capture_response: true
+                response_template: >-
+                  {% set ns = namespace(days=-1, title='') %}
+                  {% for calendar in response.values() %}{% for event in calendar.events %}
+                  {% set days = ((event.start[:10] | as_datetime).date() - now().date()).days %}
+                  {% if days >= 0 and (ns.days < 0 or days < ns.days) %}{% set ns.days = days %}{% set ns.title = event.summary %}{% endif %}
+                  {% endfor %}{% endfor %}
+                  {{ ns.days }}|{{ ns.title }}
+                on_success:
+                  - lambda: |-
+                      const std::string text = response["response"] | "";
+                      const size_t bar = text.find('|');
+                      id(countdown_days) = bar == std::string::npos ? -1 : atoi(text.c_str());
+                      id(countdown_title) = bar == std::string::npos ? "" : text.substr(bar + 1);
+                      ESP_LOGD("matrix", "Countdown: %s", text.c_str());
+                on_error:
+                  - logger.log:
+                      level: WARN
+                      format: "No countdown: %s"
+                      args: ["error.c_str()"]
+
+  # Asks Home Assistant for the timers of the other voice assistants.
+  - id: update_other_timers
+    mode: restart
+    then:
+      - delay: 1s
+      - if:
+          condition:
+            lambda: |-
+              for (const auto &count : {id(other_timers_1).state, id(other_timers_2).state}) {
+                if (!count.empty() && isdigit((unsigned char) count[0])) return true;
+              }
+              return false;
+          then:
+            - homeassistant.action:
+                action: timer_list.get_timers
+                data:
+                  entity_id: !lambda |-
+                    std::string entities;
+                    const std::string first = id(other_timers_1).state, second = id(other_timers_2).state;
+                    if (!first.empty() && isdigit((unsigned char) first[0])) entities = "${other_timers_1_entity}";
+                    if (!second.empty() && isdigit((unsigned char) second[0]))
+                      entities += std::string(entities.empty() ? "" : ",") + "${other_timers_2_entity}";
+                    return entities;
+                capture_response: true
+                response_template: >-
+                  {% set ns = namespace(lines=[]) %}
+                  {% for entity, list in response.items() %}{% for timer in list.timers if timer.status in ['active', 'paused'] %}
+                  {% set end = (now().timestamp() + timer.remaining) | int %}
+                  {% set left = timer.remaining | int if timer.status == 'paused' else -1 %}
+                  {% set room = area_name(entity) or 'Other' %}
+                  {% set name = timer.name ~ ' (' ~ room ~ ')' if timer.name else room %}
+                  {% set ns.lines = ns.lines + [[end, left, timer.total_duration | int, name] | join('|')] %}
+                  {% endfor %}{% endfor %}
+                  {{ ns.lines | join('\n') }}
+                on_success:
+                  - lambda: |-
+                      id(other_timers).clear();
+                      id(other_timer_names).clear();
+                      const std::string text = std::string(response["response"] | "") + "\n";
+                      for (size_t from = 0, to; (to = text.find('\n', from)) != std::string::npos; from = to + 1) {
+                        const std::string line = text.substr(from, to - from);
+                        long long end, left, total;
+                        int name_at = 0;
+                        if (sscanf(line.c_str(), "%lld|%lld|%lld|%n", &end, &left, &total, &name_at) != 3 || name_at == 0) continue;
+                        id(other_timers).push_back({end, left, total});
+                        id(other_timer_names).push_back(line.substr(name_at));
+                      }
+                      if (!id(other_timers).empty()) ESP_LOGD("matrix", "Other timers: %s", text.c_str());
+                on_error:
+                  - logger.log:
+                      level: WARN
+                      format: "No timers of the others: %s"
+                      args: ["error.c_str()"]
+          else:
+            - lambda: |-
+                id(other_timers).clear();
+                id(other_timer_names).clear();
+
+  # Asks Home Assistant when it rains or snows within the next 12 hours.
+  - id: update_rain
+    mode: restart
+    then:
+      - delay: 13s
+      - homeassistant.action:
+          action: weather.get_forecasts
+          data:
+            entity_id: ${weather_entity}
+            type: hourly
+          capture_response: true
+          response_template: >-
+            {% set ns = namespace(start=0, end=0, mm=0, snow=0, over=false) %}
+            {% for hour in response['${weather_entity}']['forecast'][:12] if not ns.over %}
+            {% set at = as_timestamp(hour.datetime) | int %}
+            {% if ns.over %}
+            {% elif hour.precipitation | float(0) >= 0.2 %}
+            {% if ns.start == 0 %}{% set ns.start = at %}{% endif %}
+            {% set ns.end = at + 3600 %}{% set ns.mm = ns.mm + hour.precipitation %}
+            {% if 'snow' in hour.condition %}{% set ns.snow = 1 %}{% endif %}
+            {% elif ns.start > 0 %}{% set ns.over = true %}{% endif %}
+            {% endfor %}
+            {{ ns.start }}|{{ ns.end }}|{{ ns.mm }}|{{ ns.snow }}
+          on_success:
+            - lambda: |-
+                const char *text = response["response"] | "";
+                long long start, end;
+                float amount;
+                int snow;
+                if (sscanf(text, "%lld|%lld|%f|%d", &start, &end, &amount, &snow) == 4) {
+                  ESP_LOGD("matrix", "Rain: %s", text);
+                  id(rain_start) = start;
+                  id(rain_end) = end;
+                  id(rain_amount) = amount;
+                  id(rain_is_snow) = snow == 1;
+                }
+          on_error:
+            - logger.log:
+                level: WARN
+                format: "No hourly forecast: %s"
+                args: ["error.c_str()"]
+
+  # Asks Home Assistant for the CO2 of the last 5 hours, for the curve.
+  - id: update_co2_history
+    mode: restart
+    then:
+      - delay: 14s
+      - homeassistant.action:
+          action: recorder.get_statistics
+          data:
+            statistic_ids: ${room_co2_entity}
+            period: 5minute
+            types: mean
+          data_template:
+            start_time: "{{ (now() - timedelta(hours=5)).isoformat() }}"
+          capture_response: true
+          response_template: >-
+            {{ response.get('statistics', {}).get('${room_co2_entity}', []) | map(attribute='mean') | map('round') | map('int') | join('|') }}|
+          on_success:
+            - lambda: |-
+                const char *text = response["response"] | "";
+                std::vector<uint16_t> &values = id(co2_history);
+                values.clear();
+                int value, length;
+                while (sscanf(text, "%d|%n", &value, &length) == 1) {
+                  values.push_back(value);
+                  text += length;
+                }
+                if (values.size() > 60) values.erase(values.begin(), values.end() - 60);
+                ESP_LOGD("matrix", "CO2 history: %u values", (unsigned) values.size());
+          on_error:
+            - logger.log:
+                level: WARN
+                format: "No CO2 history: %s"
+                args: ["error.c_str()"]
+
+  # Asks Home Assistant for today's high and low. Weather entities only have
+  # the current weather as a state.
+  - id: update_forecast
+    mode: restart
+    then:
+      - delay: 10s
+      - homeassistant.action:
+          action: weather.get_forecasts
+          data:
+            entity_id: ${weather_entity}
+            type: daily
+          capture_response: true
+          response_template: >-
+            {% set day = response['${weather_entity}']['forecast'][0] %}{{ day.temperature }}|{{ day.templow }}
+          on_success:
+            - lambda: |-
+                const char *forecast = response["response"] | "";
+                float high, low;
+                if (sscanf(forecast, "%f|%f", &high, &low) == 2) {
+                  ESP_LOGD("matrix", "Forecast: %s", forecast);
+                  id(forecast_high) = high;
+                  id(forecast_low) = low;
+                } else {
+                  ESP_LOGW("matrix", "Unexpected forecast: '%s'", forecast);
+                }
+          on_error:
+            - logger.log:
+                level: WARN
+                format: "No forecast: %s"
+                args: ["error.c_str()"]
+
   # Script executed when the timer is ringing, to playback sounds.
   - id: ring_timer
     then:
@@ -579,7 +1499,11 @@ esp_audio_stack:
     - lambda: id(speaker_playing) = true;
     - if:
         condition:
-          switch.is_off: speaker_mute_switch
+          and:
+            - switch.is_off: speaker_mute_switch
+            - or:
+                - switch.is_off: night_mode
+                - switch.is_on: timer_ringing
         then:
           - output.turn_on: speaker_amp
   on_amplifier_idle:
@@ -626,6 +1550,8 @@ sendspin:
   task_stack_in_psram: false
 
 audio_file:
+  - id: chime_sound
+    file: ${chime_sound_file}
   - id: mute_switch_on_sound
     file: ${mute_switch_on_sound_file}
   - id: mute_switch_off_sound
@@ -637,17 +1563,22 @@ audio_file:
   - id: error_cloud_expired
     file: ${error_cloud_expired_sound_file}
 
+# The decoders have their stacks in PSRAM: internal memory is scarce while sound plays.
 media_source:
   - platform: audio_file
     id: audio_file_announcement_source
+    task_stack_in_psram: true
   - platform: audio_http
     id: http_announcement_source
+    task_stack_in_psram: true
     buffer_size: 250000
   - platform: audio_http
     id: http_media_source
+    task_stack_in_psram: true
     buffer_size: 500000
   - platform: sendspin
     id: sendspin_media_source
+    task_stack_in_psram: true
     codecs: [FLAC, PCM] # Prefer FLAC for Sendspin
     static_delay_adjustable: true # The ES8311 delay is not measured, so Music Assistant must be able to set it
 
@@ -801,6 +1732,44 @@ select:
       - script.execute:
           id: apply_wake_word_sensitivity
           ringing: !lambda return id(timer_ringing).state;
+  # What the gopher wears. The options after "None" are in the order of the
+  # Festive enum of the display.
+  - platform: template
+    id: costume
+    name: "Costume"
+    icon: mdi:party-popper
+    optimistic: true
+    initial_option: Automatic
+    restore_value: true
+    entity_category: config
+    options:
+      - Automatic
+      - None
+      - Christmas
+      - New Year
+      - Birthday
+      - Valentine's Day
+      - Carnival
+      - St. Patrick's Day
+      - Easter
+      - Halloween
+      - Oktoberfest
+      - Pokémon GO
+    on_value:
+      - lambda: id(gopher_from) = millis();
+  - platform: template
+    id: screensaver_style
+    name: "Screensaver style"
+    icon: mdi:animation-play
+    optimistic: true
+    initial_option: Take turns
+    restore_value: true
+    entity_category: config
+    options:
+      - Take turns
+      - Game of Life
+      - Matrix rain
+      - Fire
   - platform: logger
     id: logger_select
     name: Logger Level
@@ -824,6 +1793,12 @@ voice_assistant:
   volume_multiplier: 2.0
   on_client_connected:
     - lambda: id(init_in_progress) = false;
+    - script.execute: update_forecast
+    - script.execute: update_events
+    - script.execute: update_dinner
+    - script.execute: update_countdown
+    - script.execute: update_rain
+    - script.execute: update_co2_history
     # Home Assistant tells on each connection if it verifies the wake word.
     - script.execute:
         id: apply_wake_word_sensitivity
@@ -838,6 +1813,7 @@ voice_assistant:
     - voice_assistant.stop:
     - lambda: id(voice_assistant_phase) = ${voice_assist_not_ready_phase_id};
   on_error:
+    - lambda: id(reply_text) = message;
     # Only set the error phase if the error code is different than duplicate_wake_up_detected or stt-no-text-recognized
     # These two are ignored for a better user experience
     - if:
@@ -886,11 +1862,16 @@ voice_assistant:
   on_wake_word_rejected:
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
   on_listening:
+    - lambda: |-
+        id(heard_text).clear();
+        id(reply_text).clear();
     - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
   on_stt_vad_start:
     - lambda: id(voice_assistant_phase) = ${voice_assist_listening_for_command_phase_id};
   on_stt_vad_end:
     - lambda: id(voice_assistant_phase) = ${voice_assist_thinking_phase_id};
+  on_stt_end:
+    - lambda: id(heard_text) = x;
   on_intent_progress:
     - if:
         condition:
@@ -901,6 +1882,7 @@ voice_assistant:
           # Start a script that would potentially enable the stop word if the response is longer than a second
           - script.execute: activate_stop_word_once
   on_tts_start:
+    - lambda: id(reply_text) = x;
     - if:
         condition:
           # The intent_progress trigger didn't start the TTS response
@@ -929,9 +1911,106 @@ voice_assistant:
     # Reset the voice assistant phase id.
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
   on_timer_finished:
+    - lambda: id(ringing_timer_name) = timer.name;
     - switch.turn_on: timer_ringing
 
+text:
+  # Separated by commas, upper and lower case do not matter.
+  - platform: template
+    id: reminder_keywords
+    name: "Reminder keywords"
+    icon: mdi:calendar-search
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 100
+    initial_value: "raid hour"
+
 number:
+  # The panels draw up to 20 W each at 100 %, so match this to the power supply.
+  - platform: template
+    id: display_brightness
+    name: "Display brightness"
+    icon: mdi:brightness-6
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 15
+    min_value: 1
+    max_value: 100
+    step: 1
+    unit_of_measurement: "%"
+    mode: slider
+  # How long each widget is shown when there is no room for all.
+  - platform: template
+    id: page_duration
+    name: "Page duration"
+    icon: mdi:timer-sand
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 10
+    min_value: 3
+    max_value: 120
+    step: 1
+    unit_of_measurement: s
+    mode: box
+  # Both count from the last movement or voice command, 0 = never. They need the
+  # motion sensor.
+  - platform: template
+    id: screensaver_after
+    name: "Screensaver without motion after"
+    icon: mdi:monitor-shimmer
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 10
+    min_value: 0
+    max_value: 240
+    step: 1
+    unit_of_measurement: min
+    mode: box
+  - platform: template
+    id: display_off_after
+    name: "Display off without motion after"
+    icon: mdi:monitor-off
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 30
+    min_value: 0
+    max_value: 240
+    step: 1
+    unit_of_measurement: min
+    mode: box
+  - platform: template
+    id: co2_limit
+    name: "CO2 limit"
+    icon: mdi:molecule-co2
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 1800
+    min_value: 600
+    max_value: 3000
+    step: 50
+    unit_of_measurement: ppm
+    mode: box
+  # Some Saturday events start in the early morning.
+  - platform: template
+    id: saturday_from
+    name: "Saturday events from"
+    icon: mdi:clock-start
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 9
+    min_value: 0
+    max_value: 23
+    step: 1
+    unit_of_measurement: h
+    mode: box
   # Microphone level after echo cancellation, for the wake word and the voice
   # assistant. Raise it if wake words are missed from across the room.
   - platform: esp_audio_stack
@@ -956,7 +2035,1551 @@ number:
     unit_of_measurement: min
     mode: box
 
+font:
+  # Pixel fonts, drawn at their own pixel size so they are sharp without
+  # anti-aliasing: a blocky one for the clock and titles, a small one for text.
+  - file: "gfonts://Press Start 2P"
+    id: clock_font
+    size: 24
+    bpp: 1
+    glyphs: "0123456789:-"
+  - file: "gfonts://Press Start 2P"
+    id: title_font
+    size: 8
+    bpp: 1
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+  - file: "gfonts://Tiny5"
+    id: text_font
+    size: 8
+    bpp: 1
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+  - file: "gfonts://Tiny5"
+    id: medium_font
+    size: 16
+    bpp: 1
+    # Numbers and the short month names.
+    glyphs: " %-.0123456789:°ADFJMNOSabceglnoprtuvy"
+  - file: "gfonts://Tiny5"
+    id: large_font
+    size: 24
+    bpp: 1
+    glyphs: "0123456789:-"
+
+# Two 64x64 HUB75 panels side by side, 128x64 pixels. Seen from the front, the
+# board feeds the right panel and that one feeds the left.
+display:
+  - platform: hub75
+    id: matrix
+    panel_width: 64
+    panel_height: 64
+    layout_cols: 2
+    # If the picture is garbled, ghosting or blank, try FM6126A here.
+    shift_driver: GENERIC
+    # Until the "Display brightness" number is applied.
+    brightness: 38
+    # The picture buffer must be in internal RAM, which the audio needs too:
+    # 5 bits and one buffer take about 47 KB. So the lambda draws each frame
+    # into PSRAM and sends only the changed pixels, which does not flicker.
+    bit_depth: 5
+    double_buffer: false
+    auto_clear_enabled: false
+    update_interval: never
+    min_refresh_rate: 100
+    # Pins from Waveshare's example (example/idf_v5.5.2/sdkconfig.defaults).
+    # If green and blue are swapped, swap g1 with b1 and
+    # g2 with b2.
+    r1_pin: GPIO4
+    g1_pin: GPIO5
+    b1_pin: GPIO6
+    r2_pin: GPIO7
+    g2_pin: GPIO15
+    b2_pin: GPIO16
+    a_pin: GPIO18
+    b_pin: GPIO8
+    c_pin:
+      number: GPIO3
+      ignore_strapping_warning: true
+    d_pin: GPIO42
+    e_pin: GPIO9
+    lat_pin: GPIO40
+    oe_pin: GPIO2
+    clk_pin: GPIO41
+    # What is shown, first match wins: ringing timer, nothing (night mode or
+    # display off), message, voice assistant, nothing or a screensaver (nobody
+    # there), widgets.
+    lambda: |-
+      static constexpr int W = 128, H = 64;
+      struct Canvas : public display::Display {
+        uint32_t *next{nullptr}, *shown{nullptr};
+        void update() override {}
+        void fill(Color color) override {
+          std::fill_n(this->next, W * H, (uint32_t) (color.r << 16 | color.g << 8 | color.b));
+        }
+        void draw_pixel_at(int x, int y, Color color) override {
+          if (x >= 0 && x < W && y >= 0 && y < H)
+            this->next[y * W + x] = color.r << 16 | color.g << 8 | color.b;
+        }
+        display::DisplayType get_display_type() override { return display::DISPLAY_TYPE_COLOR; }
+        int get_width_internal() override { return W; }
+        int get_height_internal() override { return H; }
+      };
+      static Canvas c;
+      static bool ready = false;
+      if (!ready) {
+        if (c.next != nullptr || c.shown != nullptr) return;  // failed before
+        RAMAllocator<uint32_t> allocator(RAMAllocator<uint32_t>::ALLOC_EXTERNAL);
+        c.next = allocator.allocate(W * H);
+        c.shown = allocator.allocate(W * H);
+        if (c.next == nullptr || c.shown == nullptr) {
+          ESP_LOGE("matrix", "No PSRAM for the picture");
+          return;
+        }
+        std::fill_n(c.shown, W * H, 0);
+        it.fill(Color(0, 0, 0));
+        ready = true;
+      }
+
+      const uint32_t now = millis();
+      const int phase = id(voice_assistant_phase);
+      if (now - id(message_start) > id(message_duration)) id(message_duration) = 0;
+      const bool ringing = id(timer_ringing).state;
+      const bool dark = id(night_mode).state || !id(display_enabled).state;
+      const bool message = id(message_duration) != 0;
+      const bool assistant = phase != ${voice_assist_idle_phase_id} && phase != ${voice_assist_not_ready_phase_id};
+
+      // Whether nobody has been there for some minutes. This needs a motion sensor
+      // that works: without one, the display would turn off for good.
+      if (id(motion).state) id(motion_seen) = true;
+      if (id(motion).state || ringing || assistant) id(somebody_at) = now;
+      const auto nobody_for = [&](float minutes) {
+        return id(motion_seen) && minutes > 0 && now - id(somebody_at) >= (uint32_t) minutes * 60000;
+      };
+      const bool deserted = nobody_for(id(display_off_after).state);
+      // Not while there is something to see.
+      const bool saver = id(screensaver).state ||
+                         (nobody_for(id(screensaver_after).state) && id(co2_warned_at) == 0 &&
+                          id(player_state).state != "playing" && id(spotify_state).state != "playing" &&
+                          id(va).get_timers().empty() && id(other_timers).empty());
+
+      // Animated screens get every frame (10 per second), the rest two.
+      static uint32_t last_frame = 0;
+      static bool animated = false;  // whether a widget moves
+      if (!ringing && (dark || (!message && !assistant && !animated)) && now - last_frame < 500) return;
+      last_frame = now;
+
+      static int brightness = 0;
+      const int wanted = std::max(1, (int) (id(display_brightness).state * 2.55f));
+      if (wanted != brightness) {
+        brightness = wanted;
+        id(matrix).set_brightness(brightness);
+      }
+
+      const Color white(255, 255, 255), black(0, 0, 0), grey(110, 110, 110);
+      const Color red(255, 0, 0), green(0, 255, 0), blue(0, 0, 255);
+      const Color cyan(0, 173, 216), amber(255, 150, 0), purple(170, 70, 255);
+
+      // Word wrap. The lines are kept until the text changes, and a text with
+      // more lines than fit scrolls up.
+      struct Wrapped {
+        std::string text;
+        int width = 0;
+        uint32_t at = 0;
+        std::vector<std::string> lines;
+      };
+      static Wrapped wrapped[7];  // texts on the screen at once
+      auto text_width = [&](const std::string &text, display::BaseFont *font) {
+        int x, y, width, height;
+        c.get_text_bounds(0, 0, text.c_str(), font, TextAlign::TOP_LEFT, &x, &y, &width, &height);
+        return width;
+      };
+      auto print_wrapped = [&](int x, int y, int width, int rows, Color color, const std::string &text, int slot = 0,
+                               bool centered = false) {
+        Wrapped &w = wrapped[slot];
+        if (text != w.text || width != w.width) {
+          w.text = text;
+          w.width = width;
+          w.at = now;
+          w.lines.clear();
+          std::string line, word;
+          auto add_word = [&]() {
+            if (word.empty()) return;
+            const std::string joined = line.empty() ? word : line + " " + word;
+            if (text_width(joined, id(text_font)) <= width) {
+              line = joined;
+            } else {
+              if (!line.empty()) w.lines.push_back(line);
+              line = word;
+            }
+            word.clear();
+          };
+          for (char ch : text) {
+            if (ch == ' ' || ch == '\n') {
+              add_word();
+              if (ch == '\n') {
+                w.lines.push_back(line);
+                line.clear();
+              }
+            } else {
+              // Break a word that is longer than a line, but not inside a UTF-8 character.
+              if ((ch & 0xC0) != 0x80 && !word.empty() && text_width(word + "W", id(text_font)) > width) add_word();
+              word += ch;
+            }
+          }
+          add_word();
+          if (!line.empty()) w.lines.push_back(line);
+        }
+        int first = 0;
+        const int extra = (int) w.lines.size() - rows;
+        if (centered && extra < 0) y += -extra * 9 / 2;
+        if (extra > 0 && now - w.at > 3000) first = std::min<int>(extra, (now - w.at - 3000) / 1800 + 1);
+        for (int i = 0; i < rows && first + i < (int) w.lines.size(); i++)
+          c.print(x, y + i * 9, id(text_font), color, TextAlign::TOP_LEFT, w.lines[first + i].c_str());
+      };
+
+      // What the gopher celebrates today.
+      enum Festive {
+        NOTHING, CHRISTMAS, NEW_YEAR, BIRTHDAY, VALENTINE, CARNIVAL, PATRICK, EASTER, HALLOWEEN, OKTOBERFEST, POGO
+      };
+      const auto today = id(homeassistant_time).now();
+      Festive festive = NOTHING;
+      const int picked_costume = id(costume).active_index().value_or(0);
+      if (picked_costume > 0) {
+        festive = (Festive) (picked_costume - 1);
+      } else if (today.is_valid()) {
+        const int year = today.year, month = today.month, day = today.day_of_month, date = month * 100 + day;
+        // Days since 1 March, with January and February before it.
+        const auto days = [&](int m, int d) {
+          static const int BEFORE[12] = {-59, -28, 0, 31, 61, 92, 122, 153, 184, 214, 245, 275};
+          const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+          return BEFORE[m - 1] + d - (m < 3 && leap ? 1 : 0);
+        };
+        // Easter Sunday (Gregorian calendar, by Meeus, Jones and Butcher).
+        const int a = year % 19, b = year / 100, e = year % 100;
+        const int h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+        const int l = (32 + 2 * (b % 4) + 2 * (e / 4) - h - e % 4) % 7;
+        const int n = h + l - 7 * ((a + 11 * h + 22 * l) / 451) + 114;
+        const int easter = days(n / 31, n % 31 + 1), offset = days(month, day) - easter;
+        const int weekday = ((offset % 7) + 7) % 7;  // 0 = Sunday, like Easter
+        // The Oktoberfest starts on the Saturday after 15 September and ends on
+        // the first Sunday in October, but not before the 3rd.
+        const int sunday = ((day - weekday - 1) % 7 + 7) % 7 + 1;
+        const bool oktoberfest = month == 9 ? day - (weekday + 1) % 7 >= 16 : month == 10 && day <= std::max(3, sunday);
+        // An event of the calendar stays for the whole day.
+        static int event_date = 0;
+        if (id(event_start) != 0) {
+          const auto start = ESPTime::from_epoch_local(id(event_start));
+          if (start.month == month && start.day_of_month == day) event_date = date;
+        }
+        int birth_month = 0, birth_day = 0;
+        sscanf("${birthday}", "%d-%d", &birth_month, &birth_day);
+
+        if (birth_month == month && birth_day == day) festive = BIRTHDAY;
+        else if (date == 1231 || date == 101) festive = NEW_YEAR;
+        else if (date == 214) festive = VALENTINE;
+        else if (date == 317) festive = PATRICK;
+        else if (offset >= -2 && offset <= 1) festive = EASTER;
+        else if (offset >= -52 && offset <= -47) festive = CARNIVAL;
+        else if (date >= 1024 && date <= 1031) festive = HALLOWEEN;
+        else if (oktoberfest) festive = OKTOBERFEST;
+        else if (month == 12) festive = CHRISTMAS;
+        else if (event_date == date) festive = POGO;
+      }
+
+      // Small pictures: one string per row, one letter per pixel.
+      const auto palette = [&](char ch) -> Color {
+        switch (ch) {
+          case 'B': case 'C': return cyan;
+          case 'W': return white;
+          case 'K': return black;
+          case 'T': return Color(230, 180, 120);
+          case 'R': return red;
+          case 'G': return Color(0, 200, 0);
+          case 'D': return Color(0, 100, 30);
+          case 'Y': return Color(255, 220, 0);
+          case 'O': return Color(255, 110, 0);
+          case 'P': return Color(130, 50, 200);
+          case 'M': return Color(255, 80, 180);
+          case 'N': return Color(140, 80, 30);
+          case 'U': return Color(30, 80, 255);
+          default: return grey;
+        }
+      };
+      struct Picture {
+        const char *rows[10];
+        int height() const {
+          int count = 0;
+          while (count < 10 && this->rows[count] != nullptr) count++;
+          return count;
+        }
+      };
+      const auto draw_picture = [&](const Picture &picture, int x, int y) {
+        for (int row = 0; row < picture.height(); row++) {
+          for (int column = 0; picture.rows[row][column] != 0; column++) {
+            if (picture.rows[row][column] != '.') c.draw_pixel_at(x + column, y + row, palette(picture.rows[row][column]));
+          }
+        }
+      };
+      // Costumes in the order of Festive, for the large and the small gopher.
+      static const Picture HATS[11] = {
+          {},
+          {{"......RRRRRR.....", "....RRRRRRRRRR...", "...RRRRRRRRRR.WW.", "...RRRRRRRRRR.WW.", "..WWWWWWWWWWWWW..",
+            "..WWWWWWWWWWWWW..", "................."}},
+          {{"........Y........", ".......YYY.......", "........C........", ".......CCC.......", ".......WWW.......",
+            "......CCCCC......", "......YYYYY......", ".....CCCCCCC.....", ".....WWWWWWW....."}},
+          {{"........Y........", ".......YYY.......", "........M........", ".......MMM.......", ".......YYY.......",
+            "......CCCCC......", "......MMMMM......", ".....YYYYYYY.....", ".....CCCCCCC....."}},
+          {{"..R.R.......R.R..", ".RRRRR.....RRRRR.", "..RRR.......RRR..", "...R.........R...", "....g.......g....",
+            "....g.......g...."}},
+          {{"..Y...........Y..", ".GGG....Y....RRR.", "GGGGG..YYY..RRRRR", "G..GGGYYYYYRRR..R", "Y..GGGYYYYYRRR..Y",
+            "...GGGYYYYYRRR...", "...UUUUUUUUUUU..."}},
+          {{"....GGGGGGGGG....", "....GGGGGGGGG....", "....GGGGGGGGG....", "....DDDYYYDDD....", "....DDDYYYDDD....",
+            "..GGGGGGGGGGGGG.."}},
+          {{"....WWW...WWW....", "....WMW...WMW....", "....WMW...WMW....", "....WMW...WMW....", "....WMW...WMW....",
+            "....WMW...WMW....", "....WWW...WWW...."}},
+          {{".........PP......", "........PPP......", ".......PPPP......", "......PPPPP......", "......PPPPPP.....",
+            ".....OOOOOOO.....", ".....PPPPPPP.....", "..PPPPPPPPPPPPP.."}},
+          {{"............WW...", "............WW...", ".....DDDDDDDWR...", "....DDDDDDDDDR...", "....DDDDDDDDDD...",
+            "....NNNNNNNNNN...", "..DDDDDDDDDDDDD.."}},
+          {{".....RRRRRRR.....", "...RRRRWWWRRRR...", "...RRRWWWWWRRR...", "...RRRWWGWWRRR...", "...UUUUUUUUUUUUUU"}},
+      };
+      static const Picture SMALL_HATS[11] = {
+          {},
+          {{"....RRRR....", "..RRRRRRRWW.", "..RRRRRR.WW.", ".WWWWWWWWW.."}},
+          {{".....YY.....", ".....CC.....", "....WWWW....", "....CCCC....", "...YYYYYY..."}},
+          {{".....YY.....", ".....MM.....", "....CCCC....", "....YYYY....", "...MMMMMM..."}},
+          {{".R.R....R.R.", ".RRR....RRR.", "..R......R..", "..g......g.."}},
+          {{"Y..........Y", "GG...YY...RR", ".GGGYYYYRRR.", "..GGYYYYRR..", "..UUUUUUUU.."}},
+          {{"...GGGGGG...", "...GGGGGG...", "...DDYYDD...", ".GGGGGGGGGG."}},
+          {{"..WM....MW..", "..WM....MW..", "..WM....MW..", "..WM....MW.."}},
+          {{"......PP....", ".....PPP....", "....PPPP....", "...OOOOOO...", ".PPPPPPPPPP."}},
+          {{"........W...", "...DDDDDWR..", "...DDDDDDR..", "...NNNNNN...", ".DDDDDDDDDD."}},
+          {{"...RRRRRR...", "..RRRWWRRR..", "..RRWWWWRR..", "...UUUUUUUUU"}},
+      };
+
+      // The gopher, about 17x28 pixels around x, y, without its hat.
+      enum Mood { LISTENING, THINKING, TALKING, FAILED, RINGING };
+      auto draw_gopher = [&](int x, int y, Mood mood) {
+        const Color fur = mood == FAILED ? Color(130, 130, 150) : cyan;
+        const Color tan(230, 180, 120);
+        const int frame = now / 150;
+        if (mood == RINGING) y -= frame % 2 * 3;
+        const int ear = mood == LISTENING ? 3 : 2;
+        c.filled_circle(x - 6, y - 9, ear, fur);
+        c.filled_circle(x + 6, y - 9, ear, fur);
+        c.filled_circle(x, y - 2, 8, fur);
+        c.filled_rectangle(x - 8, y - 2, 17, 12, fur);
+        if (mood == FAILED) {
+          for (int side : {-4, 4}) {
+            c.line(x + side - 2, y - 6, x + side + 2, y - 2, red);
+            c.line(x + side - 2, y - 2, x + side + 2, y - 6, red);
+          }
+        } else if (now % 4000 < 150) {
+          c.horizontal_line(x - 6, y - 4, 5, black);  // blink
+          c.horizontal_line(x + 2, y - 4, 5, black);
+        } else {
+          c.filled_circle(x - 4, y - 4, 3, white);
+          c.filled_circle(x + 4, y - 4, 3, white);
+          const int look_x = mood == THINKING ? (now / 700 % 2 ? 1 : -2) : 0;
+          const int look_y = mood == THINKING ? -2 : 0;
+          c.filled_rectangle(x - 4 + look_x, y - 4 + look_y, 2, 2, black);
+          c.filled_rectangle(x + 4 + look_x, y - 4 + look_y, 2, 2, black);
+        }
+        c.filled_rectangle(x - 1, y, 3, 2, tan);
+        if (mood == TALKING && frame % 2) {
+          c.filled_rectangle(x - 2, y + 2, 5, 4, Color(120, 0, 30));
+          c.filled_rectangle(x - 1, y + 2, 3, 1, white);
+        } else {
+          c.filled_rectangle(x - 1, y + 2, 3, 2, white);
+        }
+        c.filled_rectangle(x - 6, y + 10, 4, 3, tan);
+        c.filled_rectangle(x + 3, y + 10, 4, 3, tan);
+        if (festive == CARNIVAL) c.filled_circle(x, y + 1, 2, red);  // a clown's nose
+        draw_picture(HATS[festive], x - 8, y - 7 - HATS[festive].height());
+      };
+
+      c.fill(black);
+      if (ringing) {
+        if (now / 500 % 2) c.rectangle(0, 0, W, H, amber);
+        draw_gopher(20, 34, RINGING);
+        c.print(40, 8, id(title_font), amber, TextAlign::TOP_LEFT, "Timer done");
+        print_wrapped(40, 22, 84, 2, white, id(ringing_timer_name));
+        c.print(40, 50, id(text_font), grey, TextAlign::TOP_LEFT,
+                id(snooze_enabled).state ? "Say stop or snooze" : "Say stop");
+      } else if (dark) {
+        // Nothing: all pixels off.
+      } else if (message) {
+        const uint32_t rgb = id(message_color);
+        const Color color(rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF);
+        c.rectangle(0, 0, W, H, color);
+        display::BaseFont *font = id(title_font);
+        if (text_width(id(message_title), font) > W - 8) font = id(text_font);
+        c.print(W / 2, 5, font, color, TextAlign::TOP_CENTER, id(message_title).c_str());
+        // The gopher tells it, and then waits.
+        draw_gopher(17, 38, now - id(message_start) < 5000 ? TALKING : LISTENING);
+        print_wrapped(34, 17, W - 38, 5, white, id(message_text), 0, true);
+      } else if (assistant) {
+        const char *title = "Listening";
+        Color color = cyan;
+        Mood mood = LISTENING;
+        const std::string *text = &id(heard_text);
+        if (phase == ${voice_assist_thinking_phase_id}) {
+          title = "Thinking";
+          color = purple;
+          mood = THINKING;
+        } else if (phase == ${voice_assist_replying_phase_id}) {
+          title = "Gopher";
+          color = green;
+          mood = TALKING;
+          text = &id(reply_text);
+        } else if (phase == ${voice_assist_error_phase_id}) {
+          title = "Error";
+          color = red;
+          mood = FAILED;
+          text = &id(reply_text);
+        }
+        draw_gopher(17, 36, mood);
+        c.print(38, 3, id(title_font), color, TextAlign::TOP_LEFT, title);
+        if (mood == LISTENING) {
+          // Moving bars, higher once speech is heard.
+          const float height = phase == ${voice_assist_listening_for_command_phase_id} ? 16 : 4;
+          for (int i = 0; i < 14; i++) {
+            const int bar = 1 + (int) (height * fabsf(sinf(now / 180.0f + i * 0.9f) * cosf(now / 310.0f + i * 0.4f)));
+            c.filled_rectangle(39 + i * 6, 38 - bar, 4, bar * 2, color);
+          }
+        } else {
+          print_wrapped(38, 15, W - 40, 5, white, *text);
+        }
+      } else if (deserted) {
+        // Nothing here either.
+        animated = false;
+      } else if (saver) {
+        animated = true;
+        // One byte per pixel, or for the Game of Life twice one per 2x2 pixels.
+        static uint8_t *cells = nullptr;
+        static int last_style = -1;
+        if (cells == nullptr) cells = RAMAllocator<uint8_t>(RAMAllocator<uint8_t>::ALLOC_EXTERNAL).allocate(W * H);
+        int style = id(screensaver_style).active_index().value_or(0);
+        style = style == 0 ? now / 600000 % 3 : style - 1;
+        const bool fresh = style != last_style;
+        last_style = style;
+        static uint32_t seed = 1;
+        const auto random = [&]() {
+          seed ^= seed << 13;
+          seed ^= seed >> 17;
+          seed ^= seed << 5;
+          return seed;
+        };
+        if (cells == nullptr) {
+          // No memory: stay dark.
+        } else if (style == 0) {
+          // Game of Life. A cell holds its age, 0 = dead. The edges are connected.
+          static constexpr int COLUMNS = W / 2, ROWS = H / 2;
+          static uint32_t stepped_at = 0, started_at = 0;
+          static int half = 0, population = 0, same = 0;
+          uint8_t *cell = cells + half * COLUMNS * ROWS;
+          // Start over when little happens, or after 3 minutes.
+          if (fresh || population < 12 || same > 40 || now - started_at > 180000) {
+            seed ^= now | 1;
+            for (int i = 0; i < COLUMNS * ROWS; i++) cell[i] = random() % 100 < 28;
+            started_at = now;
+            population = COLUMNS * ROWS;
+            same = 0;
+          } else if (now - stepped_at >= 200) {
+            stepped_at = now;
+            uint8_t *other = cells + (1 - half) * COLUMNS * ROWS;
+            int alive = 0;
+            for (int row = 0; row < ROWS; row++) {
+              const uint8_t *above = cell + (row + ROWS - 1) % ROWS * COLUMNS, *here = cell + row * COLUMNS,
+                            *below = cell + (row + 1) % ROWS * COLUMNS;
+              for (int column = 0; column < COLUMNS; column++) {
+                const int left = (column + COLUMNS - 1) % COLUMNS, right = (column + 1) % COLUMNS;
+                const int around = (above[left] > 0) + (above[column] > 0) + (above[right] > 0) + (here[left] > 0) +
+                                   (here[right] > 0) + (below[left] > 0) + (below[column] > 0) + (below[right] > 0);
+                const bool lives = around == 3 || (around == 2 && here[column] > 0);
+                other[row * COLUMNS + column] = lives ? std::min(here[column] + 1, 40) : 0;
+                alive += lives;
+              }
+            }
+            same = std::abs(alive - population) <= 2 ? same + 1 : 0;
+            population = alive;
+            half = 1 - half;
+            cell = other;
+          }
+          for (int i = 0; i < COLUMNS * ROWS; i++) {
+            if (cell[i] == 0) continue;
+            // New cells are white, old ones blue.
+            const int age = cell[i];
+            c.filled_rectangle(i % COLUMNS * 2, i / COLUMNS * 2, 2, 2,
+                               age < 3 ? white : age < 12 ? cyan : age < 40 ? Color(0, 90, 200) : Color(40, 40, 140));
+          }
+        } else if (style == 1) {
+          // Matrix rain: columns of made-up letters, 3x5 pixels each.
+          const auto hash = [](uint32_t value) {
+            value = (value ^ (value >> 15)) * 0x2C1B3C6D;
+            value = (value ^ (value >> 12)) * 0x297A2D39;
+            return value ^ (value >> 15);
+          };
+          for (int column = 0; column < W / 4; column++) {
+            const uint32_t own = hash(column + 1);
+            const int length = 5 + own % 6, path = 11 + length + own / 8 % 8;
+            const int head = (now / (70 + own / 64 % 80) + own / 7919 % 1000) % path;
+            for (int row = std::max(0, head - length); row <= std::min(10, head); row++) {
+              const int behind = head - row;
+              const uint32_t letter = hash(column * 97 + row * 31 + (now / 600 + own % 7) / (1 + (own + row) % 4) * 7);
+              const int light = 255 - 215 * behind / length;
+              const Color color = behind == 0 ? Color(200, 255, 200) : Color(0, light, light / 5);
+              for (int i = 0; i < 15; i++) {
+                if (letter >> i & 1) c.draw_pixel_at(column * 4 + i % 3, row * 6 + i / 3, color);
+              }
+            }
+          }
+        } else {
+          // Fire: each pixel takes the heat of one below it and loses some.
+          if (fresh) std::fill_n(cells, W * H, 0);
+          for (int x = 0; x < W; x++) cells[(H - 1) * W + x] = 200 + random() % 56;
+          for (int step = 0; step < 2; step++) {
+            for (int y = 14; y < H - 1; y++) {
+              for (int x = 0; x < W; x++) {
+                const uint32_t chance = random();
+                const int from = std::max(0, std::min(W - 1, x + (int) (chance % 3) - 1));
+                cells[y * W + x] = std::max(0, cells[(y + 1) * W + from] - (int) (chance >> 8) % 11);
+              }
+            }
+          }
+          for (int y = 14; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+              const int heat = cells[y * W + x] / 16 * 16;
+              if (heat > 0)
+                c.draw_pixel_at(x, y, Color(std::min(255, heat * 2), std::max(0, heat - 70) * 5 / 4, std::max(0, heat - 210) * 2));
+            }
+          }
+        }
+      } else {
+        // Strips at the bottom for the next timer and the music, 13 rows each.
+        // The clock and the other widgets share the rest.
+        const auto time = id(homeassistant_time).now();
+        int bottom = H;
+        animated = false;
+
+        // A line at the bottom while the air is bad.
+        const bool bad_air = id(co2_warned_at) != 0 && id(co2_warning).state && !std::isnan(id(room_co2).state);
+        const bool own_music = id(player_state).state == "playing" && !id(player_title).state.empty();
+        const bool spotify = !own_music && id(spotify_state).state == "playing" && !id(spotify_title).state.empty();
+        // The album cover gets the left panel. All else moves to the right one:
+        // from column L, R columns wide.
+        const bool cover = id(show_album_art).state && id(show_music).state && (own_music || spotify) && id(art_ok);
+        // Without a cover, the picture of a running print gets it for a while
+        // each minute.
+        const bool thumbnail = !cover && id(show_thumbnail).state && id(show_printers).state && id(thumbnail_ok) &&
+                               id(printer_view)[id(thumbnail_printer)] == 1 && id(api_id).is_connected() &&
+                               time.is_valid() && now % 60000 >= 60000 - (uint32_t) id(page_duration).state * 1000;
+        const bool art = cover || thumbnail;
+        const int L = art ? 64 : 0, R = W - L;
+        if (bad_air) {
+          bottom -= 11;
+          c.printf(L + R / 2, bottom + 1, id(text_font), red, TextAlign::TOP_CENTER,
+                   art ? "CO2 %.0f!" : "CO2 %.0f - open a window", id(room_co2).state);
+        }
+
+        // The timer that ends next, of this device or another voice assistant,
+        // and how many there are.
+        int timer_count = 0, timer_left = 0, timer_total = 0;
+        bool timer_active = false;
+        std::string timer_name;
+        const auto add_timer = [&](int left, int total, bool is_active, const std::string &name) {
+          if (timer_count++ > 0 && left >= timer_left) return;
+          timer_left = left;
+          timer_total = total;
+          timer_active = is_active;
+          timer_name = name;
+        };
+        for (const auto &timer : id(va).get_timers())
+          add_timer(timer.seconds_left, timer.total_seconds, timer.is_active, timer.name.empty() ? "Timer" : timer.name);
+        for (size_t i = 0; time.is_valid() && i < id(other_timers).size(); i++) {
+          const auto &timer = id(other_timers)[i];
+          const int left = timer[1] >= 0 ? timer[1] : timer[0] - time.timestamp;
+          if (left > 0) add_timer(left, timer[2], timer[1] < 0, id(other_timer_names)[i]);
+        }
+
+        // Music of this device first, then Spotify on any device. There is no
+        // room for it next to both the warning and a timer.
+        if (id(show_music).state && (own_music || spotify) && !(bad_air && timer_count > 0)) {
+          bottom -= 13;
+          const Color color = own_music ? cyan : Color(30, 215, 96);
+          const std::string &artist = own_music ? id(player_artist).state : id(spotify_artist).state;
+          const std::string song = (own_music ? id(player_title).state : id(spotify_title).state) +
+                                   (artist.empty() ? "" : " - " + artist);
+          const int width = text_width(song, id(text_font));
+          int x = L + 11;
+          if (width > W - x) {
+            // Too long: scroll, and show it a second time behind the gap.
+            animated = true;
+            x -= now / 100 % (width + 24);
+            c.print(x + width + 24, bottom + 1, id(text_font), white, TextAlign::TOP_LEFT, song.c_str());
+          }
+          c.print(x, bottom + 1, id(text_font), white, TextAlign::TOP_LEFT, song.c_str());
+          // A note, over the start of the scrolling text.
+          c.filled_rectangle(L, bottom, 10, 11, black);
+          c.filled_rectangle(L + 3, bottom + 2, 5, 2, color);
+          c.filled_rectangle(L + 3, bottom + 2, 1, 6, color);
+          c.filled_rectangle(L + 7, bottom + 2, 1, 6, color);
+          c.filled_rectangle(L + 1, bottom + 7, 3, 2, color);
+          c.filled_rectangle(L + 5, bottom + 7, 3, 2, color);
+
+          const float duration = own_music ? id(player_duration).state : id(spotify_duration).state;
+          float position = own_music ? id(player_position).state : id(spotify_position).state;
+          const std::string &updated = own_music ? id(player_updated).state : id(spotify_updated).state;
+          int year, month, day, hour, minute, second;
+          if (duration > 0 && position >= 0 && time.is_valid() &&
+              sscanf(updated.c_str(), "%d-%d-%d%*c%d:%d:%d", &year, &month, &day, &hour, &minute, &second) == 6) {
+            // The position is from the time of the update, which is in UTC.
+            ESPTime at{};
+            at.year = year;
+            at.month = month;
+            at.day_of_month = day;
+            at.hour = hour;
+            at.minute = minute;
+            at.second = second;
+            at.recalc_timestamp_utc(false);
+            position += std::max<int64_t>(0, (int64_t) time.timestamp - (int64_t) at.timestamp);
+            c.filled_rectangle(L, bottom + 11, R, 2, Color(color.r / 7, color.g / 7, color.b / 7));
+            c.filled_rectangle(L, bottom + 11, (int) (R * std::min(1.0f, position / duration)), 2, color);
+          }
+        }
+
+        if (timer_count > 0) {
+          bottom -= 13;
+          const Color color = timer_active ? amber : grey;
+          const int left = timer_left;
+          if (timer_count > 1) timer_name += " +" + to_string(timer_count - 1);
+          c.print(L + 2, bottom + 1, id(text_font), color, TextAlign::TOP_LEFT, timer_name.c_str());
+          // Over the end of a long name.
+          c.filled_rectangle(W - 34, bottom + 1, 34, 10, black);
+          if (left >= 3600) {
+            c.printf(W - 2, bottom + 1, id(text_font), white, TextAlign::TOP_RIGHT, "%d:%02d:%02d", left / 3600,
+                     left / 60 % 60, left % 60);
+          } else {
+            c.printf(W - 2, bottom + 1, id(text_font), white, TextAlign::TOP_RIGHT, "%d:%02d", left / 60, left % 60);
+          }
+          const int total = std::max(1, timer_total);
+          c.filled_rectangle(L, bottom + 11, R, 2, Color(40, 25, 0));
+          c.filled_rectangle(L, bottom + 11, std::min<int>(R, (int64_t) R * left / total), 2, color);
+        }
+
+        // The rest is split into widgets, one column per panel. First those with
+        // something going on. Widgets without data are left out.
+        enum Widget { PRINTER, PRINTER_2, PRINTER_3, WASHER, VACUUM, RAIN, WEATHER, ROOM, EVENT, DINNER, COUNTDOWN };
+        Widget widgets[11];
+        int count = 0;
+        const bool connected = id(api_id).is_connected();
+        const std::string &condition = id(weather_condition).state;
+        const std::string &vacuum = id(vacuum_state).state;
+        const bool bin_full = strcasecmp(id(vacuum_bin_full).state.c_str(), "true") == 0;
+        if (connected && time.is_valid()) {
+          for (int i = 0; id(show_printers).state && i < 3; i++) {
+            if (id(printer_view)[i] != 0 || id(printer_trouble)[i] >= 6) widgets[count++] = (Widget) (PRINTER + i);
+          }
+          if (id(show_washer).state && id(washer_view) != 0) widgets[count++] = WASHER;
+          if (id(show_vacuum).state && (vacuum == "cleaning" || vacuum == "returning" || vacuum == "paused" ||
+                                        vacuum == "error" || (bin_full && vacuum == "docked")))
+            widgets[count++] = VACUUM;
+          if (id(show_rain).state && id(rain_start) != 0 && id(rain_end) > time.timestamp &&
+              id(rain_start) - time.timestamp <= 3 * 3600)
+            widgets[count++] = RAIN;
+        }
+        const int active = count;
+        if (connected && id(show_weather).state && !std::isnan(id(weather_temperature).state) && !condition.empty() &&
+            condition != "unavailable" && condition != "unknown")
+          widgets[count++] = WEATHER;
+        if (connected && id(show_room).state && !std::isnan(id(room_co2).state)) widgets[count++] = ROOM;
+        if (id(show_events).state && id(event_start) != 0) {
+          // The day before, only show events that start before noon.
+          const auto start = ESPTime::from_epoch_local(id(event_start));
+          if (start.day_of_month == time.day_of_month || start.hour < 12) widgets[count++] = EVENT;
+        }
+        if (id(show_dinner).state && !id(dinner_title).empty() && time.is_valid() && time.hour < 21 &&
+            id(dinner_day) == time.day_of_month)
+          widgets[count++] = DINNER;
+        if (id(show_countdown).state && id(countdown_days) >= 0) widgets[count++] = COUNTDOWN;
+
+        // Shown in place of the date.
+        const char *problem = nullptr;
+        Color problem_color = red;
+        if (id(init_in_progress)) {
+          problem = "Starting...";
+          problem_color = grey;
+        } else if (!id(wifi_id).is_connected()) {
+          problem = "No Wi-Fi";
+        } else if (!connected) {
+          problem = "HA offline";
+        } else if (id(mic_mute_switch).state) {
+          problem = "Microphone off";
+        } else if (id(snooze_until) != 0) {
+          problem = "Snoozing";
+          problem_color = amber;
+        }
+
+        // Each widget is 64 wide and 24 high, centered in its cell.
+        const auto draw_weather = [&](int x, int y) {
+          const auto has = [&](const char *part) { return condition.find(part) != std::string::npos; };
+          const Color sun(255, 190, 0), cloud(170, 180, 190), rain(40, 120, 255);
+          c.printf(x + 62, y - 1, id(medium_font), white, TextAlign::TOP_RIGHT, "%d°",
+                   (int) lroundf(id(weather_temperature).state));
+          if (!std::isnan(id(forecast_high)) && !std::isnan(id(forecast_low)))
+            c.printf(x + 62, y + 14, id(text_font), grey, TextAlign::TOP_RIGHT, "%d/%d°",
+                     (int) lroundf(id(forecast_high)), (int) lroundf(id(forecast_low)));
+          x += 2;
+          const bool wet = has("rain") || has("pouring") || has("snow") || has("hail") || has("lightning");
+          if (condition == "clear-night") {
+            c.filled_circle(x + 12, y + 11, 9, Color(240, 230, 170));
+            c.filled_circle(x + 17, y + 8, 8, black);
+          } else if (condition == "sunny" || condition == "partlycloudy") {
+            const int sx = condition == "sunny" ? x + 12 : x + 16, sy = condition == "sunny" ? y + 11 : y + 8;
+            for (int i = 0; i < 8; i++) {
+              const float angle = i * 0.7854f;
+              c.line(sx + lroundf(cosf(angle) * 8), sy + lroundf(sinf(angle) * 8), sx + lroundf(cosf(angle) * 10),
+                     sy + lroundf(sinf(angle) * 10), sun);
+            }
+            c.filled_circle(sx, sy, 5, sun);
+          }
+          if (has("windy")) {
+            // Three gusts with a curl at the end, and gaps that blow along them.
+            animated = true;
+            static const int GUSTS[3][3] = {{0, 7, 14}, {2, 12, 19}, {0, 17, 11}};  // column, row, length
+            for (int i = 0; i < 3; i++) {
+              const int gx = x + GUSTS[i][0], gy = y + GUSTS[i][1], length = GUSTS[i][2];
+              const int side = i == 2 ? 1 : -1;  // curls up or down
+              c.horizontal_line(gx, gy, length, white);
+              c.vertical_line(gx + length, side < 0 ? gy - 3 : gy + 1, 3, white);
+              c.horizontal_line(gx + length - 2, gy + side * 4, 2, white);
+              c.draw_pixel_at(gx + length - 3, gy + side * 3, white);
+              const int gap = (int) (now / 100 + i * 9) % (length + 10) - 3;
+              for (int column = std::max(0, gap); column < std::min(length, gap + 3); column++)
+                c.draw_pixel_at(gx + column, gy, black);
+            }
+          } else if (condition != "clear-night" && condition != "sunny") {
+            const int cy = wet ? y - 2 : y + 3;
+            c.filled_circle(x + 6, cy + 11, 5, cloud);
+            c.filled_circle(x + 13, cy + 8, 6, cloud);
+            c.filled_circle(x + 19, cy + 12, 4, cloud);
+            c.filled_rectangle(x + 6, cy + 11, 14, 6, cloud);
+          }
+          if (wet) {
+            animated = true;
+            const bool snow = has("snow") || has("hail");
+            for (int i = 0; i < 4; i++) {
+              const int drop = (now / (snow ? 300 : 100) + i * 3) % 7;
+              if (snow && !(has("rain") && i % 2)) {
+                c.filled_rectangle(x + 4 + i * 5, y + 16 + drop, 1, 1, white);
+              } else {
+                c.filled_rectangle(x + 4 + i * 5, y + 16 + drop, 1, 2, rain);
+              }
+            }
+            if (has("lightning") && now % 3000 < 400) {
+              c.line(x + 14, y + 12, x + 10, y + 18, sun);
+              c.line(x + 10, y + 18, x + 14, y + 18, sun);
+              c.line(x + 14, y + 18, x + 10, y + 23, sun);
+            }
+          } else if (has("fog")) {
+            for (int i = 0; i < 3; i++) c.horizontal_line(x + 1 + i * 2, y + 17 + i * 2, 19, i % 2 ? grey : white);
+          }
+        };
+        const auto draw_room = [&](int x, int y) {
+          const float co2 = id(room_co2).state, limit = id(co2_limit).state;
+          // With a limit of 1800: yellow from 1000, orange from 1400.
+          const auto level = [&](float value) {
+            return value < limit * 5 / 9 ? green : value < limit * 7 / 9 ? Color(255, 230, 0) : value < limit ? amber : red;
+          };
+          // Every third time, the curve of the last hours.
+          const std::vector<uint16_t> &history = id(co2_history);
+          if (history.size() >= 6 && now / ((uint32_t) id(page_duration).state * 1000) % 3 == 2) {
+            c.printf(x + 3, y - 2, id(text_font), level(co2), TextAlign::TOP_LEFT, "%.0f", co2);
+            c.printf(x + 62, y - 2, id(text_font), grey, TextAlign::TOP_RIGHT, "CO2 %dh", ((int) history.size() + 6) / 12);
+            int low = *std::min_element(history.begin(), history.end());
+            int high = *std::max_element(history.begin(), history.end());
+            const int spare = std::max(0, 300 - (high - low));  // small changes stay small
+            low -= spare / 2;
+            high += spare - spare / 2;
+            int last_y = -1;
+            for (size_t i = 0; i < history.size(); i++) {
+              const int px = x + 62 - history.size() + i, py = y + 23 - (history[i] - low) * 14 / (high - low);
+              const Color color = level(history[i]);
+              c.vertical_line(px, py, y + 24 - py, Color(color.r / 6, color.g / 6, color.b / 6));
+              const int from = last_y < 0 ? py : last_y;
+              c.vertical_line(px, std::min(from, py), std::abs(from - py) + 1, color);
+              last_y = py;
+            }
+            return;
+          }
+          if (!std::isnan(id(room_temperature).state))
+            c.printf(x + 3, y - 4, id(medium_font), white, TextAlign::TOP_LEFT, "%.1f°", id(room_temperature).state);
+          if (!std::isnan(id(room_humidity).state))
+            c.printf(x + 62, y + 3, id(text_font), cyan, TextAlign::TOP_RIGHT, "%.0f%%", id(room_humidity).state);
+          c.printf(x + 3, y + 9, id(medium_font), level(co2), TextAlign::TOP_LEFT, "%.0f", co2);
+          c.print(x + 62, y + 16, id(text_font), grey, TextAlign::TOP_RIGHT, "CO2");
+        };
+        const auto draw_event = [&](int x, int y) {
+          print_wrapped(x + 3, y - 1, 59, 2, white, id(event_title), 1);
+          const auto start = ESPTime::from_epoch_local(id(event_start));
+          c.printf(x + 3, y + 16, id(text_font), amber, TextAlign::TOP_LEFT, "%s %02d:%02d",
+                   start.day_of_month == time.day_of_month ? "Today" : "Tomorrow", start.hour, start.minute);
+        };
+        const auto draw_dinner = [&](int x, int y) {
+          print_wrapped(x + 3, y - 1, 59, 2, white, id(dinner_title), 2);
+          c.print(x + 3, y + 16, id(text_font), green, TextAlign::TOP_LEFT, "Dinner");
+        };
+        const auto draw_countdown = [&](int x, int y) {
+          print_wrapped(x + 3, y - 1, 59, 2, white, id(countdown_title), 3);
+          const int days = id(countdown_days);
+          if (days < 2) {
+            c.print(x + 3, y + 16, id(text_font), purple, TextAlign::TOP_LEFT, days == 0 ? "Today!" : "Tomorrow");
+          } else {
+            c.printf(x + 3, y + 16, id(text_font), purple, TextAlign::TOP_LEFT, "In %d days", days);
+          }
+        };
+        // Three lines of text next to a picture.
+        const auto text_lines = [&](int x, int y, const char *title, Color color, const char *text, const char *more) {
+          c.print(x + 25, y - 1, id(text_font), white, TextAlign::TOP_LEFT, title);
+          c.print(x + 25, y + 8, id(text_font), color, TextAlign::TOP_LEFT, text);
+          c.print(x + 25, y + 16, id(text_font), grey, TextAlign::TOP_LEFT, more);
+        };
+        const auto draw_printer = [&](int x, int y, int index) {
+          static const char *const NAMES[3] = {"${printer_1_name}", "${printer_2_name}", "${printer_3_name}"};
+          const float progress[3] = {id(printer_1_progress).state, id(printer_2_progress).state,
+                                     id(printer_3_progress).state};
+          const float lefts[3] = {id(printer_1_left).state, id(printer_2_left).state, id(printer_3_left).state};
+          const float guesses[3] = {id(printer_1_left_guess).state, id(printer_2_left_guess).state,
+                                    id(printer_3_left_guess).state};
+          if (id(printer_trouble)[index] >= 6) {
+            // The icon takes turns with what Klipper says.
+            const std::string problems[3] = {id(printer_1_problem).state, id(printer_2_problem).state,
+                                             id(printer_3_problem).state};
+            const std::string problem_text = problems[index].substr(0, problems[index].find('\n'));
+            if (now / 8000 % 2 && !problem_text.empty()) {
+              c.print(x + 3, y - 1, id(text_font), red, TextAlign::TOP_LEFT, NAMES[index]);
+              wrapped[4 + index].at = now - now % 8000;
+              print_wrapped(x + 3, y + 8, 59, 2, white, problem_text, 4 + index);
+            } else {
+              c.rectangle(x + 3, y + 1, 19, 22, red);
+              if (now / 500 % 2) {
+                c.filled_rectangle(x + 11, y + 5, 3, 9, red);
+                c.filled_rectangle(x + 11, y + 16, 3, 3, red);
+              }
+              text_lines(x, y, NAMES[index], red, "Error", "Klipper");
+            }
+            return;
+          }
+          const int view = id(printer_view)[index];
+          const bool busy = view == 1 || view == 2;
+          const float done = std::isnan(progress[index]) ? 0 : std::max(0.0f, std::min(1.0f, progress[index] / 100));
+          // The frame, a print that grows with the progress, and the nozzle.
+          c.rectangle(x + 3, y + 1, 19, 22, grey);
+          const int layers = busy ? 1 + (int) (done * 10) : 11;
+          c.filled_rectangle(x + 8, y + 21 - layers, 9, layers, busy ? amber : view == 3 ? green : red);
+          if (busy) {
+            const int step = view == 1 ? now / 100 % 16 : 0;
+            if (view == 1) animated = true;
+            const int nozzle = x + 8 + (step < 8 ? step : 16 - step);
+            c.horizontal_line(x + 4, y + 17 - layers, 17, Color(60, 60, 60));
+            c.filled_rectangle(nozzle - 1, y + 16 - layers, 3, 3, white);
+            c.filled_rectangle(nozzle, y + 19 - layers, 1, 1, white);
+          }
+          if (busy) {
+            // The slicer's estimate, or else the one from the progress so far.
+            const float hours = lefts[index] > 0 ? lefts[index] : guesses[index];
+            const int minutes = hours > 0 ? (int) lroundf(hours * 60) : 0;
+            char text[16];
+            if (view == 2) snprintf(text, sizeof(text), "Paused");
+            else if (minutes >= 60) snprintf(text, sizeof(text), "%d:%02d h", minutes / 60, minutes % 60);
+            else if (minutes > 0) snprintf(text, sizeof(text), "%d min", minutes);
+            else snprintf(text, sizeof(text), "%d%%", (int) (done * 100));
+            // When it is done takes turns with the time left.
+            const bool finish = view == 1 && minutes > 0 && time.is_valid() && now / 5000 % 2;
+            if (finish) {
+              const auto end = ESPTime::from_epoch_local(time.timestamp + minutes * 60);
+              snprintf(text, sizeof(text), "%02d:%02d", end.hour, end.minute);
+            }
+            text_lines(x, y, finish ? "Done at" : NAMES[index], view == 2 ? grey : amber, text, "");
+            c.filled_rectangle(x + 25, y + 20, 36, 2, Color(40, 25, 0));
+            c.filled_rectangle(x + 25, y + 20, (int) (36 * done), 2, view == 2 ? grey : amber);
+          } else {
+            text_lines(x, y, NAMES[index], view == 3 ? green : red, view == 3 ? "Done!" : "Failed", "");
+          }
+        };
+        const auto draw_washer = [&](int x, int y) {
+          const int view = id(washer_view), left = id(washer_left);
+          c.rectangle(x + 3, y + 1, 19, 22, grey);
+          c.filled_rectangle(x + 5, y + 3, 5, 1, grey);
+          c.filled_circle(x + 12, y + 13, 7, white);
+          c.filled_circle(x + 12, y + 13, 6, Color(0, 30, 70));
+          if (view == 1) {
+            animated = true;
+            for (int i = 0; i < 3; i++) {
+              const float angle = now / 250.0f + i * 2.094f;
+              c.filled_circle(x + 12 + lroundf(cosf(angle) * 3), y + 13 + lroundf(sinf(angle) * 3), 1, cyan);
+            }
+            char text[16] = "Running";
+            if (left >= 60) snprintf(text, sizeof(text), "%d:%02d h", left / 60, left % 60);
+            else if (left >= 0) snprintf(text, sizeof(text), "%d min", left);
+            text_lines(x, y, "Washer", cyan, text, "");
+            const float total = id(washer_total).state;
+            if (left >= 0 && total > 0) {
+              const float done = std::max(0.0f, std::min(1.0f, 1 - left / total));
+              c.filled_rectangle(x + 25, y + 20, 36, 2, Color(0, 25, 32));
+              c.filled_rectangle(x + 25, y + 20, (int) (36 * done), 2, cyan);
+            }
+          } else if (view == 2) {
+            text_lines(x, y, "Laundry", green, "is done", "");
+          } else {
+            text_lines(x, y, "Washer", red, "Error", "");
+          }
+        };
+        const auto draw_vacuum = [&](int x, int y) {
+          const bool moving = vacuum == "cleaning" || vacuum == "returning";
+          int cx = x + 12;
+          if (moving) {
+            animated = true;
+            const int step = now / 200 % 8;
+            cx += (step < 4 ? step : 8 - step) - 2;
+          }
+          c.filled_circle(cx, y + 12, 9, grey);
+          c.filled_circle(cx, y + 12, 7, Color(50, 50, 55));
+          c.filled_circle(cx, y + 12, 2, vacuum == "error" ? red : green);
+          c.horizontal_line(cx - 4, y + 5, 9, white);
+          const bool error = vacuum == "error";
+          text_lines(x, y, "${vacuum_name}", error ? red : bin_full ? amber : green,
+                     error ? "Stuck!" : vacuum == "cleaning" ? "Cleaning" : vacuum == "returning" ? "Going home"
+                     : vacuum == "paused" ? "Paused" : "Bin full",
+                     bin_full && vacuum != "docked" ? "Bin full" : "");
+        };
+        const auto draw_rain = [&](int x, int y) {
+          const bool snow = id(rain_is_snow);
+          const Color color = snow ? white : Color(40, 120, 255);
+          // An umbrella with drops.
+          animated = true;
+          for (int i = 0; i < 5; i++) {
+            const int drop = (now / (snow ? 250 : 90) + i * 5) % 9;
+            c.filled_rectangle(x + 4 + i * 4, y + drop, 1, snow ? 1 : 2, color);
+          }
+          c.filled_circle(x + 12, y + 16, 8, purple);
+          c.filled_rectangle(x + 3, y + 16, 19, 9, black);
+          c.filled_rectangle(x + 12, y + 16, 1, 6, grey);
+          c.filled_rectangle(x + 10, y + 22, 3, 1, grey);
+          char text[16], more[16];
+          const int minutes = (int) (id(rain_start) - time.timestamp) / 60;
+          if (minutes <= 0) {
+            const auto end = ESPTime::from_epoch_local(id(rain_end));
+            snprintf(text, sizeof(text), "to %02d:%02d", end.hour, end.minute);
+          } else if (minutes < 60) {
+            snprintf(text, sizeof(text), "in %d min", minutes);
+          } else {
+            const auto start = ESPTime::from_epoch_local(id(rain_start));
+            snprintf(text, sizeof(text), "at %02d:%02d", start.hour, start.minute);
+          }
+          snprintf(more, sizeof(more), "%.1f mm", id(rain_amount));
+          text_lines(x, y, snow ? "Snow" : "Rain", color, text, more);
+        };
+        const auto draw_widget = [&](Widget widget, int x, int top, int height) {
+          const int y = top + (height - 24) / 2;
+          switch (widget) {
+            case PRINTER:
+            case PRINTER_2:
+            case PRINTER_3: draw_printer(x, y, widget - PRINTER); break;
+            case WASHER: draw_washer(x, y); break;
+            case VACUUM: draw_vacuum(x, y); break;
+            case RAIN: draw_rain(x, y); break;
+            case WEATHER: draw_weather(x, y); break;
+            case ROOM: draw_room(x, y); break;
+            case EVENT: draw_event(x, y); break;
+            case DINNER: draw_dinner(x, y); break;
+            case COUNTDOWN: draw_countdown(x, y); break;
+          }
+        };
+
+        const int row = bottom / 2;
+        const bool two_rows = row >= 25;
+        // Cells next to the clock. If there are more widgets, the first ones stay
+        // and the others take turns in the rest.
+        const int cells = art ? (two_rows ? 1 : 0) : two_rows ? 3 : 1;
+        if (count > cells && cells > 0) {
+          const int fixed = cells == 1 ? 0 : std::max(1, std::min(active, cells - 1));
+          const int others = count - fixed, turn = now / ((uint32_t) id(page_duration).state * 1000);
+          Widget picked[3];
+          for (int i = 0; i < cells - fixed; i++) picked[i] = widgets[fixed + (turn * (cells - fixed) + i) % others];
+          std::copy_n(picked, cells - fixed, widgets + fixed);
+        }
+        count = std::min(count, cells);
+        // Next to its picture, the printer.
+        if (thumbnail && count > 0) widgets[0] = (Widget) (PRINTER + id(thumbnail_printer));
+
+        if (count == 0 && !art) {
+          // Only the clock, over both panels.
+          const int top = (bottom - 35) / 2;
+          if (time.is_valid()) {
+            c.strftime(W / 2, top, id(clock_font), white, TextAlign::TOP_CENTER, "%H:%M", time);
+          } else {
+            c.print(W / 2, top, id(clock_font), grey, TextAlign::TOP_CENTER, "--:--");
+          }
+          if (problem != nullptr) {
+            c.print(W / 2, top + 27, id(text_font), problem_color, TextAlign::TOP_CENTER, problem);
+          } else if (time.is_valid()) {
+            c.strftime(W / 2, top + 27, id(title_font), cyan, TextAlign::TOP_CENTER, "%a %d %b", time);
+          }
+        } else {
+          // The clock at the top left. It gets the whole left panel if the other
+          // widgets fit on the right one.
+          const bool tall = two_rows && (art ? count == 0 : count < 3);
+          const int top = tall ? (bottom - 40) / 2 : ((two_rows ? row : bottom) - 24) / 2;
+          const int middle = L + 32;
+          if (time.is_valid()) {
+            c.strftime(middle, top - 5, id(large_font), white, TextAlign::TOP_CENTER, "%H:%M", time);
+          } else {
+            c.print(middle, top - 5, id(large_font), grey, TextAlign::TOP_CENTER, "--:--");
+          }
+          if (problem != nullptr) {
+            c.print(middle, top + (tall ? 19 : 16), id(text_font), problem_color, TextAlign::TOP_CENTER, problem);
+          } else if (time.is_valid()) {
+            c.strftime(middle, top + (tall ? 19 : 16), id(text_font), cyan, TextAlign::TOP_CENTER,
+                       tall ? "%A" : "%a %d %b", time);
+          }
+          if (tall && time.is_valid())
+            c.strftime(middle, top + 26, id(medium_font), cyan, TextAlign::TOP_CENTER, "%d %b", time);
+
+          // Lines between the rows, if they are not too close for it.
+          const bool lines_fit = row >= 30;
+          const Color line(45, 45, 45);
+          if (art) {
+            // Next to a cover, bars that dance take turns with the widget. They are
+            // made up: the board does not know how the music sounds.
+            if (two_rows && cover && id(show_visualizer).state &&
+                now / ((uint32_t) id(page_duration).state * 1000) % 2) {
+              animated = true;
+              const float beat = now % 500 < 120 ? 1 : 0.6f;
+              for (int i = 0; i < 12; i++) {
+                const float wave = fabsf(sinf(now / 170.0f + i * 1.3f) * cosf(now / 410.0f + i * 0.7f));
+                const int height = 1 + (int) ((row - 5) * std::min(1.0f, wave * (i < 4 ? beat * 1.3f : 0.9f)));
+                for (int up = 0; up < height; up++) {
+                  const int part = up * 3 / std::max(1, row - 5);
+                  c.horizontal_line(L + 3 + i * 5, bottom - 2 - up, 4, part == 0 ? green : part == 1 ? Color(255, 220, 0) : red);
+                }
+              }
+            } else if (count == 1) {
+              draw_widget(widgets[0], L, bottom - row, row);
+            }
+          } else if (count == 1) {
+            draw_widget(widgets[0], 64, 0, bottom);
+          } else {
+            draw_widget(widgets[0], 64, 0, row);
+            draw_widget(widgets[1], 64, bottom - row, row);
+            if (lines_fit) c.horizontal_line(67, row, 58, line);
+            if (count == 3) {
+              draw_widget(widgets[2], 0, bottom - row, row);
+              if (lines_fit) c.horizontal_line(3, row, 58, line);
+            }
+          }
+        }
+
+        // Every 5 minutes a small gopher walks by, and it sweats in bad air. At
+        // night it only comes to sleep, where the picture has a free spot.
+        const uint32_t walk = now - id(gopher_from), since = walk % 300000;
+        const bool night = time.is_valid() && (time.hour >= 23 || time.hour < 6) && festive != NEW_YEAR;
+        const int steps = since / 120;
+        // Finds an empty spot, as low as possible. A spot is kept while it is free.
+        struct Spot {
+          int x = -1, y = 0;
+        };
+        const auto find_spot = [&](Spot &spot, int width, int height) {
+          // The last column with something in it, or -1 if the spot is free.
+          const auto blocked = [&](int left, int top) {
+            for (int column = left + width - 1; column >= left; column--) {
+              for (int row = top; row < top + height; row++) {
+                if (c.next[row * W + column] != 0) return column;
+              }
+            }
+            return -1;
+          };
+          if (spot.x >= L && spot.x + width <= W && spot.y + height <= bottom && blocked(spot.x, spot.y) < 0) return true;
+          spot.x = -1;
+          for (int top = bottom - height; top >= 0; top--) {
+            for (int left = L; left + width <= W;) {
+              const int column = blocked(left, top);
+              if (column < 0) {
+                spot.x = left;
+                spot.y = top;
+                return true;
+              }
+              left = column + 1;
+            }
+          }
+          return false;
+        };
+
+        // Decorations come with it, more often on a birthday, and all the time in
+        // the first five minutes of a year. They stay behind everything else.
+        const bool midnight = festive == NEW_YEAR && time.is_valid() && time.month == 1 && time.day_of_month == 1 &&
+                              time.hour == 0 && time.minute < 5;
+        static Spot decoration;
+        if (festive != NOTHING && !night && (midnight || (festive == BIRTHDAY ? walk % 60000 : since) < 20000)) {
+          animated = true;
+          static const Picture DECORATIONS[11] = {
+              {},
+              {{"....Y....", "....G....", "...GRG...", "..GGGGG..", "..GYGGG..", ".GGGGRGG.", "GGRGGGGGG", "....N...."}},
+              {},
+              {{".Y...Y...Y.", ".W...W...W.", ".W...W...W.", "MMMMMMMMMMM", "MWMMWMMWMMW", "NNNNNNNNNNN", "WWWWWWWWWWW",
+                "NNNNNNNNNNN"}},
+              {},
+              {},
+              {},
+              {{".MMM...YYY...CCC.", "MMMMM.YYYYY.CCCCC", "WMWMW.GYGYG.YCYCY", "MWMWM.YGYGY.CYCYC", "MMMMM.YYYYY.CCCCC",
+                ".MMM...YYY...CCC."}},
+              {{"....G....", "..OOGOO..", ".OOOOOOO.", "OOYOOOYOO", "OOOOOOOOO", "OOYYYYYOO", ".OOOYOOO.", "..OOOOO.."}},
+              {{".WWWWWW..", "WWWWWWWW.", "YWYYWYYWW", "YYWYYWY.W", "YYWYYWY.W", "YYWYYWY.W", "YYYYYYYWW", "YYYYYYY.."}},
+              {{"..RRR..", ".RRRRR.", "RRRRRRR", "gggWggg", "WWWWWWW", ".WWWWW.", "..WWW.."}},
+          };
+          const Picture &picture = DECORATIONS[festive];
+          if (picture.height() > 0) {
+            const int width = strlen(picture.rows[0]);
+            if (find_spot(decoration, width + 2, picture.height() + 1))
+              draw_picture(picture, decoration.x + 1, decoration.y + 1);
+          }
+          const auto behind = [&](int x, int y, Color color) {
+            if (x >= L && x < W && y >= 0 && y < bottom && c.next[y * W + x] == 0) c.draw_pixel_at(x, y, color);
+          };
+          const auto draw_behind = [&](const Picture &small, int x, int y) {
+            for (int row = 0; row < small.height(); row++) {
+              for (int column = 0; small.rows[row][column] != 0; column++) {
+                if (small.rows[row][column] != '.') behind(x + column, y + row, palette(small.rows[row][column]));
+              }
+            }
+          };
+          if (festive == CHRISTMAS) {
+            for (int i = 0; i < R / 6; i++) {
+              const int fall = now / (90 + i % 3 * 40) + i * 23;
+              behind(L + (i * 37 + (int) lroundf(sinf(fall / 6.0f) * 2) + R) % R, fall % bottom, Color(200, 200, 220));
+            }
+          } else if (festive == BIRTHDAY || festive == CARNIVAL) {
+            for (int i = 0; i < R / 5; i++) {
+              const int fall = now / (60 + i % 4 * 20) + i * 19;
+              const Color color = palette("RYGMUCO"[i % 7]);
+              const int x = L + (i * 37 + fall / 9 % 3) % R, y = fall % bottom;
+              behind(x, y, color);
+              behind(x + (fall / 4 % 2), y + 1 - (fall / 4 % 2), color);
+            }
+          } else if (festive == VALENTINE || festive == PATRICK) {
+            static const Picture HEART = {{"R.R", "RRR", ".R."}}, CLOVER = {{".G.", "GGG", ".D."}};
+            for (int i = 0; i < R / 14; i++) {
+              const int move = (now / (100 + i % 3 * 30) + i * 29) % (bottom + 6);
+              const int x = L + (i * 41 + (int) lroundf(sinf(move / 7.0f) * 2) + R) % R;
+              draw_behind(festive == VALENTINE ? HEART : CLOVER, x, festive == VALENTINE ? bottom - move : move - 3);
+            }
+          } else if (festive == HALLOWEEN) {
+            static const Picture BATS[2] = {{{"P.....P", "PP.P.PP", ".PPPPP.", "...P..."}}, {{"...P...", ".PPPPP.", "PP.P.PP", "P.....P"}}};
+            for (int i = 0; i < 3; i++) {
+              const int fly = now / 70 + i * 50;
+              draw_behind(BATS[(now / 200 + i) % 2], L - 8 + fly % (R + 16), 4 + i * 15 + lroundf(sinf(fly / 8.0f) * 4));
+            }
+          } else if (festive == NEW_YEAR) {
+            for (int i = 0; i < 4; i++) {
+              const uint32_t at = now + i * 450, burst = at / 1800 * 4 + i;
+              const int age = at % 1800, x = L + 8 + burst * 53 % (R - 16), y = 8 + burst * 31 % std::max(1, bottom - 24);
+              const Color color = palette("YRCMGWO"[burst % 7]);
+              if (age < 500) {
+                behind(x, bottom - (bottom - y) * age / 500, Color(255, 200, 120));  // the rocket
+                continue;
+              }
+              const float radius = (age - 500) / 110.0f;
+              const int fade = 1 + std::max(0, age - 1100) / 250;
+              for (int ray = 0; ray < 12; ray++) {
+                const float angle = ray * 0.5236f;
+                for (float r : {radius, radius * 0.6f})
+                  behind(x + lroundf(cosf(angle) * r), y + lroundf(sinf(angle) * r + radius * radius / 40),
+                         Color(color.r / fade, color.g / fade, color.b / fade));
+              }
+            }
+          }
+        }
+
+        static Spot bed;
+        const bool asleep = id(show_gopher).state && night && since < 20000 && find_spot(bed, 20, 12);
+        if (id(show_gopher).state && (night ? asleep : steps < R + 14)) {
+          animated = true;
+          static const char *const BODY[11] = {".BB......BB.", ".BBBBBBBBBB.", "BBBWWBBWWBBB", "BBWWKWBWWKBB",
+                                               "BBBWWTTWWBBB", ".BBBBWWBBBB.", ".BBBBWWBBBB.", ".BBBBBBBBBB.",
+                                               "TBBBBBBBBBBT", ".BBBBBBBBBB.", "............"};
+          static const char *const SHADES[3] = {"BKKKKKKKKKKB", "BBKWKBBKWKBB", "BBKKKTTKKKBB"};
+          static const char *const ASLEEP[3] = {"BBBBBBBBBBBB", "BBKKKBBKKKBB", "BBBBBTTBBBBB"};
+          const bool back = walk / 300000 % 2;
+          // What goes on shows: it dances to music, holds an umbrella in the rain,
+          // wears sunglasses in the sun and carries a spool for a running print.
+          const bool dancing = !night && (own_music || spotify);
+          const bool umbrella = !night && connected && (condition.find("rain") != std::string::npos || condition == "pouring");
+          const bool sunglasses = !night && connected && condition == "sunny";
+          const bool spool = !night && (id(printer_view)[0] == 1 || id(printer_view)[1] == 1 || id(printer_view)[2] == 1);
+          const int gx = night ? bed.x + 1 : (back ? W + 1 - steps : L - 13 + steps) + (dancing ? (int) (now / 300 % 2) * 2 - 1 : 0);
+          const int gy = night ? bed.y + 1 : bottom - 11 - (dancing ? (int) (now / 200 % 2) * 3 : steps / 2 % 2);
+          // It takes the hat off to sleep.
+          const Picture &hat = SMALL_HATS[night ? NOTHING : festive];
+          const int hat_top = 2 - hat.height();
+          const auto pixel = [&](int column, int line) -> char {
+            if (line >= hat_top && line < 2) {
+              const char ch = hat.rows[line - hat_top][back ? 11 - column : column];
+              if (ch != '.') return ch;
+            }
+            if (line < 0) return '.';
+            if (festive == CARNIVAL && !night && line == 4 && (column == 5 || column == 6)) return 'R';
+            if (line == 10) {
+              const bool apart = night || steps / 2 % 2;
+              const int left_foot = apart ? 2 : 4, right_foot = apart ? 8 : 6;
+              return (column == left_foot || column == left_foot + 1 || column == right_foot || column == right_foot + 1)
+                         ? 'T' : '.';
+            }
+            if (sunglasses && line >= 2 && line <= 4) return SHADES[line - 2][column];
+            if (night && line >= 2 && line <= 4) return ASLEEP[line - 2][column];
+            return BODY[line][back ? 11 - column : column];
+          };
+          // A black edge first, so it stands out.
+          for (int line = std::min(0, hat_top); line < 11; line++) {
+            for (int column = 0; column < 12; column++) {
+              if (pixel(column, line) != '.') c.filled_rectangle(gx + column - 1, gy + line - 1, 3, 3, black);
+            }
+          }
+          for (int line = std::min(0, hat_top); line < 11; line++) {
+            for (int column = 0; column < 12; column++) {
+              const char ch = pixel(column, line);
+              if (ch != '.') c.draw_pixel_at(gx + column, gy + line, palette(ch));
+            }
+          }
+          if (spool) {
+            // Behind it, with filament in the color of the printer widget.
+            const int sx = back ? gx + 16 : gx - 5, sy = gy + 6;
+            c.filled_circle(sx, sy, 4, black);
+            c.filled_circle(sx, sy, 3, amber);
+            c.filled_rectangle(sx - 1, sy - 1, 3, 3, grey);
+            c.draw_pixel_at(sx, sy, black);
+          }
+          if (umbrella) {
+            static const Picture UMBRELLA = {{".....PPPP.....", "...PPPPPPPP...", ".PPPPPPPPPPPP.", "PPPPPPPPPPPPPP", "P..PP....PP..P"}};
+            const int top = gy + std::min(0, hat_top) - 7, stick = back ? gx - 1 : gx + 12;
+            c.filled_rectangle(gx - 2, top - 1, 16, 7, black);
+            draw_picture(UMBRELLA, gx - 1, top);
+            c.vertical_line(stick, top + 4, gy + 9 - top - 4, grey);
+          }
+          if (dancing) {
+            // A note that floats up.
+            const int up = now / 150 % 10, nx = gx + (back ? -5 : 14) + up / 3 % 2, ny = gy + 2 - up;
+            c.vertical_line(nx + 2, ny, 4, white);
+            c.horizontal_line(nx + 2, ny, 2, white);
+            c.filled_rectangle(nx, ny + 3, 2, 2, white);
+          }
+          if (night) {
+            // A small z that rises beside it.
+            const int zx = gx + 13 + now / 1200 % 2, zy = gy + 6 - now / 400 % 6;
+            c.horizontal_line(zx, zy, 4, grey);
+            c.draw_pixel_at(zx + 2, zy + 1, grey);
+            c.draw_pixel_at(zx + 1, zy + 2, grey);
+            c.horizontal_line(zx, zy + 3, 4, grey);
+          } else if (id(room_co2).state >= id(co2_limit).state) {
+            const int fly = now / 100 % 5;
+            c.filled_rectangle(gx - 2 - fly / 2, gy + fly - 1, 1, 2, blue);
+            c.filled_rectangle(gx + 13 + fly / 2, gy + (fly + 2) % 5 - 1, 1, 2, blue);
+          }
+        }
+
+        // Last, over what sticks out to the left.
+        if (art) c.filled_rectangle(0, 0, 64, H, black);
+        if (cover) {
+          id(album_art).draw(0, 0, &c, white, black);
+        } else if (thumbnail) {
+          id(print_thumbnail).draw(0, 0, &c, white, black);
+          // What is not printed yet is dark: the upper part of the object.
+          const auto empty = [&](int row) {
+            return std::all_of(c.next + row * W, c.next + row * W + 64, [](uint32_t rgb) { return rgb == 0; });
+          };
+          int first = 0, last = H - 1;
+          while (first < H && empty(first)) first++;
+          while (last > first && empty(last)) last--;
+          const float progress[3] = {id(printer_1_progress).state, id(printer_2_progress).state,
+                                     id(printer_3_progress).state};
+          const float percent = progress[id(thumbnail_printer)];
+          const int left = std::isnan(percent) ? 0 : (last + 1 - first) * (100 - percent) / 100;
+          for (int row = first; row < first + left && row < H; row++) {
+            for (int column = 0; column < 64; column++) c.next[row * W + column] = c.next[row * W + column] >> 2 & 0x3F3F3F;
+          }
+        }
+      }
+
+      for (int i = 0; i < W * H; i++) {
+        const uint32_t rgb = c.next[i];
+        if (rgb == c.shown[i]) continue;
+        c.shown[i] = rgb;
+        it.draw_pixel_at(i % W, i / W, Color(rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF));
+      }
+
 interval:
+  # Frames of the panels. The display lambda skips the ones it does not need.
+  - interval: 100ms
+    then:
+      - component.update: matrix
+  - interval: 5min
+    then:
+      - if:
+          condition:
+            api.connected:
+          then:
+            - script.execute: update_co2_history
+  - interval: 30min
+    then:
+      - if:
+          condition:
+            api.connected:
+          then:
+            - script.execute: update_forecast
+  - interval: 15min
+    then:
+      - if:
+          condition:
+            api.connected:
+          then:
+            - script.execute: update_events
+            - script.execute: update_dinner
+            - script.execute: update_countdown
+            - script.execute: update_rain
+  # Follows the printers and the washer, and tells when they are done.
+  - interval: 5s
+    then:
+      - lambda: |-
+          const auto now = id(homeassistant_time).now();
+          if (!now.is_valid()) return;
+
+          const char *const names[3] = {"${printer_1_name}", "${printer_2_name}", "${printer_3_name}"};
+          const std::string states[3] = {id(printer_1_state).state, id(printer_2_state).state, id(printer_3_state).state};
+          const std::string files[3] = {id(printer_1_file).state, id(printer_2_file).state, id(printer_3_file).state};
+          const std::string klipper[3] = {id(printer_1_klipper).state, id(printer_2_klipper).state,
+                                          id(printer_3_klipper).state};
+          const std::string problems[3] = {id(printer_1_problem).state, id(printer_2_problem).state,
+                                           id(printer_3_problem).state};
+          for (int i = 0; i < 3; i++) {
+            int &view = id(printer_view)[i];
+            time_t &ended = id(printer_ended)[i];
+            if (states[i] == "printing") {
+              view = 1;
+            } else if (states[i] == "paused") {
+              view = 2;
+            } else if ((view == 1 || view == 2) && (states[i] == "complete" || states[i] == "error")) {
+              const bool done = states[i] == "complete";
+              view = done ? 3 : 4;
+              ended = now.timestamp;
+              if (!id(show_printers).state) continue;
+              std::string text = files[i].substr(0, files[i].rfind(".gcode"));
+              const size_t folder = text.rfind('/');
+              if (folder != std::string::npos) text = text.substr(folder + 1);
+              id(show_message).execute(done ? "Print done" : "Print failed", std::string(names[i]) + ": " + text,
+                                       done ? 0x00FF00 : 0xFF0000, 60, true);
+            } else if (view == 3 || view == 4) {
+              // Told for an hour, but not while nobody sees it.
+              if (id(night_mode).state) ended = now.timestamp;
+              if (now.timestamp - ended > 3600) view = 0;
+            } else if (states[i] == "standby" || states[i] == "cancelled") {
+              view = 0;
+            }
+
+            // Klipper itself. A restart also passes through these states, so
+            // only what lasts is a problem. It is told if it is new.
+            int &trouble = id(printer_trouble)[i];
+            if (klipper[i] != "error" && klipper[i] != "shutdown") {
+              trouble = 0;
+              if (klipper[i] == "ready") id(printer_was_ready)[i] = true;
+            } else if (++trouble == 6 && id(printer_was_ready)[i] && id(show_printers).state) {
+              id(printer_was_ready)[i] = false;
+              id(show_message).execute("Printer error", std::string(names[i]) + ": " + problems[i].substr(0, problems[i].find('\n')),
+                                       0xFF0000, 60, true);
+            }
+          }
+
+          const std::string &status = id(washer_status).state;
+          int left = -1;
+          int year, month, day, hour, minute, second;
+          if (sscanf(id(washer_end).state.c_str(), "%d-%d-%d%*c%d:%d:%d", &year, &month, &day, &hour, &minute, &second) == 6) {
+            ESPTime at{};  // in UTC
+            at.year = year;
+            at.month = month;
+            at.day_of_month = day;
+            at.hour = hour;
+            at.minute = minute;
+            at.second = second;
+            at.recalc_timestamp_utc(false);
+            left = std::max<int>(0, ((int64_t) at.timestamp - (int64_t) now.timestamp + 59) / 60);
+          }
+          id(washer_left) = left;
+          int view = 1;
+          if (status.empty() || status == "unavailable" || status == "unknown" || status == "power_off" ||
+              status == "initial" || status == "reserved" || status == "sleep") {
+            view = 0;
+          } else if (status == "error") {
+            view = 3;
+          } else if (status == "end" || (status == "cool_down" && left <= 0)) {
+            view = 2;
+          }
+          if (view == 2 && id(washer_view) == 1 && id(show_washer).state)
+            id(show_message).execute("Laundry", "The laundry is done.", 0x00AAFF, 60, true);
+          id(washer_view) = view;
+  # Notices when time is added to a timer of another voice assistant, which does
+  # not change their number.
+  - interval: 15s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(api_id).is_connected() &&
+                     (!id(other_timers).empty() || atoi(id(other_timers_1).state.c_str()) > 0 ||
+                      atoi(id(other_timers_2).state.c_str()) > 0);
+          then:
+            - script.execute: update_other_timers
+  # Loads the cover of the song that plays. The request holds up the main loop
+  # for a moment, so not while the voice assistant is busy.
+  - interval: 500ms
+    then:
+      - lambda: |-
+          std::string url;
+          if (id(show_album_art).state && id(show_music).state) {
+            if (id(player_state).state == "playing" && !id(player_title).state.empty()) {
+              url = id(player_picture).state;
+            } else if (id(spotify_state).state == "playing" && !id(spotify_title).state.empty()) {
+              url = id(spotify_picture).state;
+            }
+          }
+          if (!url.empty() && url[0] == '/') url = "${home_assistant_url}" + url;
+          if (url.compare(0, 4, "http") != 0) url.clear();
+          if (url == id(art_url)) return;
+          if (url.empty()) {
+            id(art_url) = url;
+            id(art_ok) = false;
+            return;
+          }
+          if (id(voice_assistant_phase) != ${voice_assist_idle_phase_id} || id(album_art).is_decoding() ||
+              id(print_thumbnail).is_decoding())
+            return;
+          id(art_url) = url;
+          id(album_art).set_url(url);
+          id(album_art).update();
+  # Loads the thumbnail of a running print. Several printers take turns, one a
+  # minute. Without a thumbnail, it is tried three times.
+  - interval: 1s
+    then:
+      - lambda: |-
+          static int tries = 0;
+          static uint32_t tried_at = 0;
+          int printing[3], count = 0;
+          for (int i = 0; i < 3; i++) {
+            if (id(printer_view)[i] == 1) printing[count++] = i;
+          }
+          if (count == 0 || !id(show_thumbnail).state || !id(show_printers).state) {
+            id(thumbnail_key).clear();
+            id(thumbnail_ok) = false;
+            return;
+          }
+          const int printer = printing[millis() / 60000 % count];
+          const std::string files[3] = {id(printer_1_file).state, id(printer_2_file).state, id(printer_3_file).state};
+          const std::string pictures[3] = {id(printer_1_picture).state, id(printer_2_picture).state,
+                                           id(printer_3_picture).state};
+          if (files[printer].empty() || pictures[printer].empty() || pictures[printer][0] != '/') return;
+          const std::string key = to_string(printer) + files[printer];
+          const bool same = key == id(thumbnail_key);
+          if (same && (id(thumbnail_ok) || tries >= 3 || millis() - tried_at < 20000)) return;
+          if (id(voice_assistant_phase) != ${voice_assist_idle_phase_id} || id(album_art).is_decoding() ||
+              id(print_thumbnail).is_decoding())
+            return;
+          tries = same ? tries + 1 : 1;
+          tried_at = millis();
+          id(thumbnail_key) = key;
+          id(thumbnail_printer) = printer;
+          id(thumbnail_ok) = false;
+          id(print_thumbnail).set_url("${home_assistant_url}" + pictures[printer]);
+          id(print_thumbnail).update();
+  # Wishes a happy birthday, once in the morning.
+  - interval: 10s
+    then:
+      - lambda: |-
+          static int greeted = 0;
+          const auto now = id(homeassistant_time).now();
+          int month = 0, day = 0;
+          if (!now.is_valid() || sscanf("${birthday}", "%d-%d", &month, &day) != 2) return;
+          if (now.month != month || now.day_of_month != day || now.hour < 8 || greeted == now.year) return;
+          if (id(night_mode).state || id(init_in_progress)) return;
+          greeted = now.year;
+          id(show_message).execute("Happy birthday!", "Have a great day! There is cake.", 0xFF50B4, 120, true);
+  # Finds the next event to be reminded of, reminds of it, and warns of bad air.
+  # In night mode nothing is shown: what is still due then comes after it.
+  - interval: 5s
+    then:
+      - lambda: |-
+          const auto now = id(homeassistant_time).now();
+          if (!now.is_valid()) return;
+          auto lower = [](std::string text) {
+            for (char &ch : text) ch = tolower((unsigned char) ch);
+            return text;
+          };
+
+          id(event_start) = 0;
+          const std::string &events = id(calendar_events);
+          for (size_t from = 0; from < events.size();) {
+            size_t to = events.find('\n', from);
+            if (to == std::string::npos) to = events.size();
+            const std::string line = events.substr(from, to - from);
+            from = to + 1;
+            long long start;
+            int weekday, hour, title_at = 0;
+            if (sscanf(line.c_str(), "%lld|%d|%d|%n", &start, &weekday, &hour, &title_at) != 3 || title_at == 0) continue;
+            if (start <= now.timestamp || (id(event_start) != 0 && start >= id(event_start))) continue;
+            const std::string title = line.substr(title_at);
+            bool wanted = id(saturday_reminders).state && weekday == 5 && hour >= (int) id(saturday_from).state;
+            const std::string title_lower = lower(title);
+            const std::string keywords = lower(id(reminder_keywords).state) + ",";
+            for (size_t begin = 0, end; !wanted && (end = keywords.find(',', begin)) != std::string::npos; begin = end + 1) {
+              std::string keyword = keywords.substr(begin, end - begin);
+              keyword.erase(0, keyword.find_first_not_of(' '));
+              keyword.erase(keyword.find_last_not_of(' ') + 1);
+              wanted = !keyword.empty() && title_lower.find(keyword) != std::string::npos;
+            }
+            if (!wanted) continue;
+            id(event_start) = start;
+            id(event_title) = title;
+          }
+
+          if (id(night_mode).state) return;
+
+          if (id(event_start) != 0 && id(event_reminders).state) {
+            const int left = id(event_start) - now.timestamp;
+            const int stage = left <= 15 * 60 ? 2 : left <= 30 * 60 ? 1 : 0;
+            if (id(reminded_start) != id(event_start)) {
+              id(reminded_start) = id(event_start);
+              id(reminded_stage) = 0;
+            }
+            if (stage > id(reminded_stage)) {
+              id(reminded_stage) = stage;
+              const auto start = ESPTime::from_epoch_local(id(event_start));
+              char text[200];
+              snprintf(text, sizeof(text), "%s starts at %02d:%02d, in %d minutes.", id(event_title).c_str(), start.hour,
+                       start.minute, std::max(1, (left + 30) / 60));
+              id(show_message).execute(stage == 1 ? "Get ready!" : "Time to go!", text, stage == 1 ? 0xFFC800 : 0xFF5000, 60,
+                                       true);
+              return;
+            }
+          }
+
+          const float co2 = id(room_co2).state;
+          const float limit = id(co2_limit).state;
+          if (std::isnan(co2) || !id(api_id).is_connected()) return;
+          if (co2 < limit - 200) {
+            id(co2_warned_at) = 0;
+          } else if (co2 >= limit && id(co2_warning).state && id(message_duration) == 0 && !id(timer_ringing).state &&
+                     id(voice_assistant_phase) == ${voice_assist_idle_phase_id} &&
+                     (id(co2_warned_at) == 0 || millis() - id(co2_warned_at) > 30 * 60 * 1000)) {
+            id(co2_warned_at) = std::max<uint32_t>(1, millis());
+            id(play_sound).execute(false, "chime_sound");
+          }
   # Starts the snoozed ring again. A snooze older than the 15 minute ring limit
   # (the device was off) is dropped instead of ringing late.
   - interval: 1s

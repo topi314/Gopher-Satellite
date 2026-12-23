@@ -1,3 +1,9 @@
-# SolidCraft design files and their lock files
+# SolidCraft design files, their backups and lock files
 *.sc
+*.sc.bak
 .~*.sc.lock
+
+# Local ESPHome builds
+secrets.yaml
+*-local.yaml
+.esphome/

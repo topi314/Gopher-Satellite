@@ -2,9 +2,8 @@
 
 Gopher Matrix Satellite is a Gopher Satellite built on the
 [Waveshare ESP32-S3-RGB-Matrix](https://docs.waveshare.com/ESP32-S3-RGB-Matrix)
-board. It is a Home Assistant Assist voice satellite that will later drive two
-64×64 HUB75 LED panels as a 128×64 display. The display is not part of the
-firmware yet.
+board. It is a Home Assistant Assist voice satellite that drives two 64×64
+HUB75 LED panels as a 128×64 display.
 
 ## Hardware
 
@@ -15,7 +14,7 @@ firmware yet.
   - SHTC3 temperature and humidity sensor
   - PCF85063 real-time clock
 - HC-SR501 PIR motion sensor (optional)
-- 2× Waveshare RGB-Matrix-P2.5-64x64 panels (for the coming display)
+- 2× Waveshare RGB-Matrix-P2.5-64x64 panels
 - A 3D-printed wall frame, below
 
 The board has no XMOS chip like the ReSpeaker Lite, so echo cancellation runs
@@ -101,6 +100,11 @@ supports.
 
 ## Features
 
+- Display with the clock, weather, room air, music and running timers, and the
+  voice assistant: what it heard and what it answers
+- Messages on the display from Home Assistant automations
+- Quiet CO2 warning, and reminders 30 and 15 minutes before calendar events
+- Night mode: dark and silent, except for a ringing timer
 - Wake words: Okay Nabu, Hey Jarvis and Hey Mycroft, plus "stop" to end a
   timer or an announcement, and "snooze"
 - Voice timers; Home Assistant shows them in the device's timer list entity
@@ -146,6 +150,129 @@ over Wi-Fi.
 If ESPHome says the base file does not exist in the repository, its cached copy
 is old: set `refresh: always` once, or use Clean Build Files.
 
+## Display
+
+The display shows the first of these that applies:
+
+1. A ringing timer
+2. Nothing, if night mode is on or the display is off
+3. A message from Home Assistant
+4. The voice assistant, while it listens, thinks or replies
+5. Widgets: the clock, and up to three more. First those with something going
+   on (3D printers, washer, vacuum, rain in the next 3 hours), then weather, room
+   air, the next event, dinner and a countdown to the next birthday or concert.
+   If they do not all fit, they take turns. While music plays, its cover fills
+   the left panel. Below them stay the timer that
+   ends next and the playing music, from this device or else from Spotify. A red
+   line tells if Wi-Fi or Home Assistant is not connected or the microphone is
+   off.
+
+| Entity | What it does |
+| --- | --- |
+| Night mode | Turns the display dark and the speaker silent. Wake words still work, and a ringing timer still lights up and sounds. |
+| Display | Turns only the display off |
+| Display brightness | 1–100 %, 15 % by default. Raise it only with a power supply that can feed the panels, see [Panel power](#panel-power). |
+| CO2 warning, CO2 limit | Shows a line at the bottom and plays a quiet chime when the CO2 reaches the limit, 1800 ppm by default. The line stays until the CO2 is 200 ppm below, the chime repeats every 30 minutes. |
+| Event reminders | Reminds 30 and 15 minutes before an event of the calendar |
+| Reminder keywords | Which events: words from their titles, separated by commas. "raid hour" by default. |
+| Saturday event reminders, Saturday events from | Also reminds of all Saturday events that start at this hour or later, 9 by default |
+| Show weather, Show room air, Show music, ... | Turn single parts of the display off |
+| Show walking gopher | A small gopher walks by every 5 minutes. It sleeps in a free spot at night, sweats in bad air, dances to music, and brings an umbrella, sunglasses or a spool of filament when it fits. |
+| Show music visualizer | Bars next to the album cover. They are made up and do not follow the sound. |
+| Screensaver, Screensaver style | Starts the screensaver, and which one: Game of Life, Matrix rain, fire, or all in turn |
+| Screensaver without motion after, Display off without motion after | Minutes without a movement or voice command, 10 and 30 by default, 0 for never. They need the motion sensor and do nothing until it has noticed something since the last start. Timers, music and bad air hold the screensaver back. Messages and timers that ring still light up the display. |
+| Costume | What the gopher wears. Automatic follows the calendar: Christmas, New Year, your birthday, Valentine's Day, carnival, St. Patrick's Day, Easter, Halloween, Oktoberfest and days with an event. Small decorations come along with it. |
+| Show print thumbnail | Shows the slicer's picture of a running print once a minute, for the page duration. What is not printed yet is dark. |
+| Page duration | Seconds that widgets are shown when they take turns, 10 by default |
+
+The widgets show entities from Home Assistant. Set yours in your ESPHome config;
+a widget without data is left out:
+
+```yaml
+substitutions:
+  weather_entity: weather.forecast_home
+  music_player_entity: media_player.gopher_matrix # from Music Assistant
+  spotify_entity: media_player.spotify
+  room_temperature_entity: sensor.living_room_temperature
+  room_humidity_entity: sensor.living_room_humidity
+  room_co2_entity: sensor.living_room_co2
+  # Reminders. Events after noon are only shown on the same day.
+  calendar_entity: calendar.events
+  dinner_calendar_entity: calendar.mealie_dinner
+  countdown_calendar_entities: calendar.concerts,calendar.birthdays
+  # Up to three printers of the Moonraker integration: the start of their
+  # entity ids
+  printer_1_name: Printer
+  printer_1_entities: sensor.printer
+  # Month and day of your birthday
+  birthday: "07-21"
+  # From the LG ThinQ integration
+  washer_status_entity: sensor.washer_current_status
+  washer_end_entity: sensor.washer_remaining_time
+  washer_total_entity: sensor.washer_total_time
+  vacuum_name: Roomba
+  vacuum_entity: vacuum.roomba
+  # Timers of up to two other voice assistants
+  other_timers_1_entity: timer_list.kitchen_timers
+  other_timers_2_entity: timer_list.bedroom_timers
+  # For album covers and print thumbnails
+  home_assistant_url: http://homeassistant.local:8123
+```
+
+Night mode also holds back warnings and reminders. What is still due comes when
+it ends.
+
+The device asks Home Assistant for the forecast and the calendar events. This
+needs "Allow the device to perform Home Assistant actions" in the device's
+options in the ESPHome integration.
+
+Automations can show a message. The action is named after the device:
+
+```yaml
+action: esphome.gopher_matrix_show_message
+data:
+  title: "Washer"
+  message: "The laundry is done"
+  color: "#00aaff"
+  duration: 30 # seconds
+  chime: true
+```
+
+`esphome.gopher_matrix_clear_message` removes it early.
+
+### Good morning and good night
+
+Two automations let you say "Okay Nabu, good morning" and "Okay Nabu, good
+night". Replace the entities with yours:
+
+```yaml
+- alias: Good morning
+  triggers:
+    - trigger: conversation
+      command: ["good morning", "guten morgen"]
+  actions:
+    - action: switch.turn_off
+      target:
+        entity_id: switch.gopher_matrix_night_mode
+    - action: light.turn_on
+      target:
+        entity_id: light.living_room
+    - set_conversation_response: "Good morning!"
+
+- alias: Good night
+  triggers:
+    - trigger: conversation
+      command: ["good night", "gute nacht"]
+  actions:
+    - action: light.turn_off
+      target:
+        entity_id: light.living_room
+    - action: switch.turn_on
+      target:
+        entity_id: switch.gopher_matrix_night_mode
+    - set_conversation_response: "Good night!"
+```
+
 ## Wiring
 
 ### PIR motion sensor
@@ -158,6 +285,8 @@ is old: set `refresh: always` once, or use Clean Build Files.
 
 Set the sensor's jumper to H (repeat trigger) and turn its hold-time pot to the
 minimum. The firmware keeps Motion on for 30 seconds after the last movement.
+It reaches 3 to 7 m, set with the other pot, in a cone of about 110°. It only
+notices movement, not somebody who sits still.
 IO46 is a strapping pin, but it only matters while BOOT is held at power-up.
 
 ### Clock battery
@@ -165,6 +294,16 @@ IO46 is a strapping pin, but it only matters while BOOT is held at power-up.
 The battery connector (J4, SH1.0 2-pin) is optional. Use a non-rechargeable
 CR1220 or CR2032: the board's charging parts are not fitted. The clock gets its
 time from Home Assistant and keeps it while Home Assistant is unreachable.
+
+### Panels
+
+Seen from the front, connect the board's HUB75 output to the input of the right
+panel, and that panel's output to the input of the left one. If the
+halves of the picture are swapped, swap the panels. If the colors are wrong or
+the picture is garbled, see the comments under `display:` in
+[gopher-matrix-base.yaml](gopher-matrix-base.yaml).
+
+The ribbon carries no power: each panel also needs its own 5 V and GND lead.
 
 ### Panel power
 
